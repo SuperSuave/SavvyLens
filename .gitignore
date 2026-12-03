@@ -41,7 +41,7 @@ release/
 *.out
 *.app
 *.user
-SavvyLens
+/SavvyLens
 test/test
 
 # Generated qmake makefiles and scripts
