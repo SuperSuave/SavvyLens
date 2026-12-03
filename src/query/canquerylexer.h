@@ -20,6 +20,7 @@ public:
 
     bool hasError() const noexcept { return hasError_; }
     QString errorMessage() const { return errorMessage_; }
+    int errorPosition() const noexcept { return errorPosition_; }
 
 private:
     void skipWhitespace() noexcept;
@@ -32,6 +33,7 @@ private:
     int cursor_ = 0;
     bool hasError_ = false;
     QString errorMessage_;
+    int errorPosition_ = -1;
 };
 
 } // namespace CanQuery

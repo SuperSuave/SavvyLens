@@ -18,13 +18,16 @@ SOURCES += \
     tst_cancon.cpp \
     tst_candidateanalysis.cpp \
     tst_canquerylexer.cpp \
+    tst_canqueryrule.cpp \
     tst_commandregistry.cpp \
     tst_discretestateanalysis.cpp \
     tst_frameaggregatestore.cpp \
+    tst_framebehavioranalyzer.cpp \
     tst_framecomparison.cpp \
     tst_framefileio.cpp \
     tst_framehistory.cpp \
     tst_lfqueue.cpp \
+    tst_livechangeexplorermodel.cpp \
     tst_payloaddiff.cpp \
     tst_rangestatistics.cpp \
     tst_signalresolver.cpp \
@@ -37,8 +40,10 @@ SOURCES += \
     $$PROJECT_ROOT/src/analysis/candidateanalysis.cpp \
     $$PROJECT_ROOT/src/analysis/discretestateanalysis.cpp \
     $$PROJECT_ROOT/src/analysis/frameaggregatestore.cpp \
+    $$PROJECT_ROOT/src/analysis/framebehavioranalyzer.cpp \
     $$PROJECT_ROOT/src/analysis/framecomparison.cpp \
     $$PROJECT_ROOT/src/analysis/framehistory.cpp \
+    $$PROJECT_ROOT/src/analysis/livechangeexplorermodel.cpp \
     $$PROJECT_ROOT/src/analysis/payloaddiff.cpp \
     $$PROJECT_ROOT/src/analysis/rangestatistics.cpp \
     $$PROJECT_ROOT/src/analysis/selectioncontext.cpp \
@@ -77,6 +82,7 @@ SOURCES += \
     $$PROJECT_ROOT/src/mqtt/qmqtt_websocket.cpp \
     $$PROJECT_ROOT/src/mqtt/qmqtt_websocketiodevice.cpp \
     $$PROJECT_ROOT/src/query/canquerylexer.cpp \
+    $$PROJECT_ROOT/src/query/canqueryrule.cpp \
     $$PROJECT_ROOT/src/signals/signaldefinition.cpp \
     $$PROJECT_ROOT/src/signals/signalresolver.cpp \
     $$PROJECT_ROOT/src/third_party/simplecrypt.cpp
@@ -87,14 +93,17 @@ HEADERS += \
     tst_cancon.h \
     tst_candidateanalysis.h \
     tst_canquerylexer.h \
+    tst_canqueryrule.h \
     tst_commandregistry.h \
     tst_discretestateanalysis.h \
     tst_frameaggregatestore.h \
+    tst_framebehavioranalyzer.h \
     tst_framecomparison.h \
     tst_framefileio.h \
     tst_framehistory.h \
     tst_lfqueue.h \
     tst_lfqueue.h \
+    tst_livechangeexplorermodel.h \
     tst_payloaddiff.h \
     tst_rangestatistics.h \
     tst_signalresolver.h \
@@ -107,8 +116,10 @@ HEADERS += \
     $$PROJECT_ROOT/src/analysis/candidateanalysis.h \
     $$PROJECT_ROOT/src/analysis/discretestateanalysis.h \
     $$PROJECT_ROOT/src/analysis/frameaggregatestore.h \
+    $$PROJECT_ROOT/src/analysis/framebehavioranalyzer.h \
     $$PROJECT_ROOT/src/analysis/framecomparison.h \
     $$PROJECT_ROOT/src/analysis/framehistory.h \
+    $$PROJECT_ROOT/src/analysis/livechangeexplorermodel.h \
     $$PROJECT_ROOT/src/analysis/payloaddiff.h \
     $$PROJECT_ROOT/src/analysis/rangestatistics.h \
     $$PROJECT_ROOT/src/analysis/selectioncontext.h \
@@ -161,6 +172,7 @@ HEADERS += \
     $$PROJECT_ROOT/src/mqtt/qmqtt_websocketiodevice_p.h \
     $$PROJECT_ROOT/src/mqtt/qmqtt.h \
     $$PROJECT_ROOT/src/query/canquerylexer.h \
+    $$PROJECT_ROOT/src/query/canqueryrule.h \
     $$PROJECT_ROOT/src/query/canquerytoken.h \
     $$PROJECT_ROOT/src/signals/signaldefinition.h \
     $$PROJECT_ROOT/src/signals/signalresolver.h \

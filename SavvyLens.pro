@@ -125,6 +125,7 @@ SOURCES += \
     src/analysis/candidateanalysis.cpp \
     src/analysis/discretestateanalysis.cpp \
     src/analysis/frameaggregatestore.cpp \
+    src/analysis/framebehavioranalyzer.cpp \
     src/analysis/framecomparison.cpp \
     src/analysis/framehistory.cpp \
     src/analysis/livechangeexplorermodel.cpp \
@@ -197,6 +198,7 @@ SOURCES += \
     src/playback/frameplaybackobject.cpp \
     src/playback/frameplaybackwindow.cpp \
     src/query/canquerylexer.cpp \
+    src/query/canqueryrule.cpp \
     src/re/bisectwindow.cpp \
     src/re/bookmarkeventanalyzer.cpp \
     src/re/controlanalysisdialog.cpp \
@@ -248,6 +250,7 @@ HEADERS += \
     src/analysis/candidateanalysis.h \
     src/analysis/discretestateanalysis.h \
     src/analysis/frameaggregatestore.h \
+    src/analysis/framebehavioranalyzer.h \
     src/analysis/framecomparison.h \
     src/analysis/framehistory.h \
     src/analysis/livechangeexplorermodel.h \
@@ -327,6 +330,7 @@ HEADERS += \
     src/playback/frameplaybackobject.h \
     src/playback/frameplaybackwindow.h \
     src/query/canquerylexer.h \
+    src/query/canqueryrule.h \
     src/query/canquerytoken.h \
     src/re/bisectwindow.h \
     src/re/bookmarkeventanalyzer.h \

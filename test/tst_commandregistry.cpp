@@ -75,7 +75,7 @@ void TestCommandRegistry::filterAvailableCommandsByContext()
     QCOMPARE(registry.availableCommands(emptyContext).size(), 0);
 
     SelectionContext activeContext;
-    activeContext.canIds.insert(0x123);
+    activeContext.setCanId(0x123);
     QCOMPARE(registry.availableCommands(activeContext).size(), 1);
 }
 

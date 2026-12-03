@@ -17,12 +17,76 @@ static inline qint64 frameTimestampMicros(const CANFrame &frame)
     return (frame.timeStamp().seconds() * 1000000ll) + frame.timeStamp().microSeconds();
 }
 
+static QColor blendTint(const QColor &base, const QColor &tint, qreal alpha)
+{
+    const qreal inv = 1.0 - alpha;
+    return QColor::fromRgbF(
+        base.redF() * inv + tint.redF() * alpha,
+        base.greenF() * inv + tint.greenF() * alpha,
+        base.blueF() * inv + tint.blueF() * alpha,
+        base.alphaF());
+}
+
+static QString queryModeToToken(CANFrameModel::QueryFilterMode mode)
+{
+    switch (mode)
+    {
+    case CANFrameModel::QueryFilterMode::Exclude:
+        return QStringLiteral("EXCLUDE");
+    case CANFrameModel::QueryFilterMode::Highlight:
+        return QStringLiteral("HIGHLIGHT");
+    case CANFrameModel::QueryFilterMode::Include:
+    default:
+        return QStringLiteral("INCLUDE");
+    }
+}
+
+static CANFrameModel::QueryFilterMode queryModeFromToken(const QString &token)
+{
+    const QString upper = token.trimmed().toUpper();
+    if (upper == QStringLiteral("EXCLUDE"))
+        return CANFrameModel::QueryFilterMode::Exclude;
+    if (upper == QStringLiteral("HIGHLIGHT"))
+        return CANFrameModel::QueryFilterMode::Highlight;
+    return CANFrameModel::QueryFilterMode::Include;
+}
+
+static QString detectorModeToToken(CANFrameModel::BehaviorDetectorMode mode)
+{
+    switch (mode)
+    {
+    case CANFrameModel::BehaviorDetectorMode::Highlight:
+        return QStringLiteral("HIGHLIGHT");
+    case CANFrameModel::BehaviorDetectorMode::ShowOnly:
+        return QStringLiteral("SHOW_ONLY");
+    case CANFrameModel::BehaviorDetectorMode::ShowOnlyWithContext:
+        return QStringLiteral("SHOW_ONLY_CTX");
+    case CANFrameModel::BehaviorDetectorMode::Off:
+    default:
+        return QStringLiteral("OFF");
+    }
+}
+
+static CANFrameModel::BehaviorDetectorMode detectorModeFromToken(const QString &token)
+{
+    const QString upper = token.trimmed().toUpper();
+    if (upper == QStringLiteral("HIGHLIGHT"))
+        return CANFrameModel::BehaviorDetectorMode::Highlight;
+    if (upper == QStringLiteral("SHOW_ONLY"))
+        return CANFrameModel::BehaviorDetectorMode::ShowOnly;
+    if (upper == QStringLiteral("SHOW_ONLY_CTX"))
+        return CANFrameModel::BehaviorDetectorMode::ShowOnlyWithContext;
+    return CANFrameModel::BehaviorDetectorMode::Off;
+}
+
 CANFrameModel::~CANFrameModel()
 {
     frames.clear();
     filteredFrames.clear();
     filters.clear();
     busFilters.clear();
+    behaviorAnnotations.clear();
+    behaviorAnalyzer.reset();
 }
 
 int CANFrameModel::rowCount(const QModelIndex &parent) const
@@ -90,10 +154,22 @@ CANFrameModel::CANFrameModel(QObject *parent)
     timeStyle = TS_MICROS;
     timeOffset = 0;
     needFilterRefresh = false;
+    needBehaviorFilteredRebuild = false;
     lastUpdateNumFrames = 0;
     timeFormat =  "MMM-dd HH:mm:ss.zzz";
     sortDirAsc = false;
     bytesPerLine = 8;
+    payloadFilterActive = false;
+    payloadFilterMode = QueryFilterMode::Include;
+    payloadFilterText = QString();
+    payloadFilterError = QString();
+    cadenceShiftMode = BehaviorDetectorMode::Off;
+    cadenceShiftTolerancePercent = 25;
+    repeatBurstMode = BehaviorDetectorMode::Off;
+    repeatBurstMinRepeats = 3;
+    repeatBurstMaxRepeats = 3;
+    autoIgnoreCounters = true;
+    behaviorAnalyzer.setConfig(buildAnalyzerConfig());
 }
 
 void CANFrameModel::setBytesPerLine(int bpl)
@@ -200,6 +276,8 @@ void CANFrameModel::normalizeTiming()
         prevStamp = thisStamp;
     }
 
+    recomputeBehaviorAnnotationsLocked();
+
     this->beginResetModel();
     for (int i = 0; i < filteredFrames.count(); i++)
     {
@@ -282,6 +360,421 @@ void CANFrameModel::setAllFilters(bool state)
         it.value() = state;
     }
     sendRefresh();
+}
+
+FrameBehavior::AnalyzerConfig CANFrameModel::buildAnalyzerConfig() const
+{
+    FrameBehavior::AnalyzerConfig cfg;
+    cfg.autoIgnoreCounters = autoIgnoreCounters;
+    cfg.ruleSet = parsedRuleSet;
+    cfg.ruleMode = (payloadFilterMode == QueryFilterMode::Exclude)
+        ? FrameBehavior::RuleMode::Exclude
+        : FrameBehavior::RuleMode::Include;
+    cfg.enableCadenceShift = (cadenceShiftMode != BehaviorDetectorMode::Off);
+    cfg.cadenceDeviationPercent = static_cast<double>(cadenceShiftTolerancePercent);
+    cfg.enableRepeatBurst = (repeatBurstMode != BehaviorDetectorMode::Off);
+    cfg.repeatBurstMinRepeats = repeatBurstMinRepeats;
+    cfg.repeatBurstMaxRepeats = repeatBurstMaxRepeats;
+    return cfg;
+}
+
+FrameBehavior::AnnotationFlags CANFrameModel::activeContextTargetFlags() const
+{
+    FrameBehavior::AnnotationFlags targetFlags;
+    if (cadenceShiftMode == BehaviorDetectorMode::ShowOnlyWithContext)
+        targetFlags |= FrameBehavior::AnnotationFlag::CadenceShift;
+    if (repeatBurstMode == BehaviorDetectorMode::ShowOnlyWithContext)
+        targetFlags |= FrameBehavior::AnnotationFlag::RepeatBurst;
+    return targetFlags;
+}
+
+bool CANFrameModel::hasShowOnlyBehaviorDetector() const
+{
+    return cadenceShiftMode == BehaviorDetectorMode::ShowOnly ||
+           cadenceShiftMode == BehaviorDetectorMode::ShowOnlyWithContext ||
+           repeatBurstMode == BehaviorDetectorMode::ShowOnly ||
+           repeatBurstMode == BehaviorDetectorMode::ShowOnlyWithContext;
+}
+
+bool CANFrameModel::hasPositiveIncludeRule() const
+{
+    if (!payloadFilterActive || parsedRuleSet.isEmpty() || payloadFilterMode != QueryFilterMode::Include)
+        return false;
+
+    const bool invertAll = parsedRuleSet.queryNegated;
+    for (const CanQuery::Rule &rule : parsedRuleSet.rules)
+    {
+        if (!(rule.negated ^ invertAll))
+            return true;
+    }
+    return false;
+}
+
+void CANFrameModel::recomputeBehaviorAnnotationsLocked()
+{
+    behaviorAnalyzer.setConfig(buildAnalyzerConfig());
+    behaviorAnnotations = behaviorAnalyzer.analyze(frames);
+
+    const FrameBehavior::AnnotationFlags contextFlags = activeContextTargetFlags();
+    if (contextFlags != FrameBehavior::AnnotationFlags())
+    {
+        FrameBehavior::FrameBehaviorAnalyzer::applyPerIdContextWindow(
+            frames, behaviorAnnotations, contextFlags, 1);
+    }
+    needBehaviorFilteredRebuild = false;
+}
+
+void CANFrameModel::applyIncrementalContextLocked(int frameIndex,
+                                                  const QVector<int> &retroUpdated,
+                                                  QVector<int> &allUpdatedIndices)
+{
+    const FrameBehavior::AnnotationFlags contextFlags = activeContextTargetFlags();
+    if (contextFlags == FrameBehavior::AnnotationFlags())
+        return;
+
+    auto markPrevAsContext = [&](int targetIdx) {
+        if (targetIdx < 0 || targetIdx >= behaviorAnnotations.size())
+            return;
+        const FrameBehavior::FrameAnnotation &targetAnn = behaviorAnnotations[targetIdx];
+        if (targetAnn.isSuppressed() || ((targetAnn.flags & contextFlags) == FrameBehavior::AnnotationFlags()))
+            return;
+
+        const int prevIdx = targetAnn.prevSameIdIndex;
+        if (prevIdx >= 0 && prevIdx < behaviorAnnotations.size())
+        {
+            FrameBehavior::FrameAnnotation &prevAnn = behaviorAnnotations[prevIdx];
+            if (!prevAnn.isSuppressed() && ((prevAnn.flags & contextFlags) == FrameBehavior::AnnotationFlags()))
+            {
+                if (!prevAnn.hasFlag(FrameBehavior::AnnotationFlag::ContextFrame))
+                {
+                    prevAnn.flags |= FrameBehavior::AnnotationFlag::ContextFrame;
+                    if (!allUpdatedIndices.contains(prevIdx))
+                        allUpdatedIndices.append(prevIdx);
+                }
+            }
+        }
+    };
+
+    for (const int idx : retroUpdated)
+        markPrevAsContext(idx);
+    markPrevAsContext(frameIndex);
+
+    if (frameIndex >= 0 && frameIndex < behaviorAnnotations.size())
+    {
+        FrameBehavior::FrameAnnotation &currAnn = behaviorAnnotations[frameIndex];
+        if (!currAnn.isSuppressed() && ((currAnn.flags & contextFlags) == FrameBehavior::AnnotationFlags()))
+        {
+            const int prevIdx = currAnn.prevSameIdIndex;
+            if (prevIdx >= 0 && prevIdx < behaviorAnnotations.size())
+            {
+                const FrameBehavior::FrameAnnotation &prevAnn = behaviorAnnotations[prevIdx];
+                if (!prevAnn.isSuppressed() && ((prevAnn.flags & contextFlags) != FrameBehavior::AnnotationFlags()))
+                {
+                    currAnn.flags |= FrameBehavior::AnnotationFlag::ContextFrame;
+                }
+            }
+        }
+    }
+}
+
+bool CANFrameModel::passesBehaviorAndRuleFilter(int originalIndex) const
+{
+    if (originalIndex < 0 || originalIndex >= behaviorAnnotations.size())
+        return true;
+
+    const FrameBehavior::FrameAnnotation &ann = behaviorAnnotations[originalIndex];
+
+    // 1. Text rule filter (Include / Exclude; Highlight never hides rows)
+    if (payloadFilterActive && !parsedRuleSet.isEmpty())
+    {
+        if (payloadFilterMode == QueryFilterMode::Exclude)
+        {
+            if (ann.isSuppressed())
+                return false;
+        }
+        else if (payloadFilterMode == QueryFilterMode::Include)
+        {
+            if (ann.isSuppressed())
+                return false;
+            if (hasPositiveIncludeRule() && !ann.hasFlag(FrameBehavior::AnnotationFlag::RuleMatched))
+                return false;
+        }
+    }
+
+    // 2. Behavior detectors (ShowOnly / ShowOnlyWithContext)
+    const bool cadenceShowOnly = (cadenceShiftMode == BehaviorDetectorMode::ShowOnly ||
+                                  cadenceShiftMode == BehaviorDetectorMode::ShowOnlyWithContext);
+    const bool burstShowOnly = (repeatBurstMode == BehaviorDetectorMode::ShowOnly ||
+                                repeatBurstMode == BehaviorDetectorMode::ShowOnlyWithContext);
+
+    if (cadenceShowOnly || burstShowOnly)
+    {
+        bool matchedDetector = false;
+        if (cadenceShowOnly && ann.hasFlag(FrameBehavior::AnnotationFlag::CadenceShift))
+            matchedDetector = true;
+        if (burstShowOnly && ann.hasFlag(FrameBehavior::AnnotationFlag::RepeatBurst))
+            matchedDetector = true;
+        if ((cadenceShiftMode == BehaviorDetectorMode::ShowOnlyWithContext ||
+             repeatBurstMode == BehaviorDetectorMode::ShowOnlyWithContext) &&
+            ann.hasFlag(FrameBehavior::AnnotationFlag::ContextFrame))
+            matchedDetector = true;
+
+        if (!matchedDetector)
+            return false;
+    }
+
+    return true;
+}
+
+bool CANFrameModel::passesFrameFilter(const CANFrame &frame) const
+{
+    if (!filters.value(frame.frameId(), false) || !busFilters.value(frame.bus, false))
+        return false;
+
+    return passesBehaviorAndRuleFilter(frame.originalIndex);
+}
+
+const FrameBehavior::FrameAnnotation *CANFrameModel::annotationForFilteredRow(int filteredRow) const
+{
+    if (filteredRow < 0 || filteredRow >= filteredFrames.count())
+        return nullptr;
+
+    const int sourceIdx = filteredFrames[filteredRow].originalIndex;
+    if (sourceIdx < 0 || sourceIdx >= behaviorAnnotations.size())
+        return nullptr;
+
+    return &behaviorAnnotations[sourceIdx];
+}
+
+bool CANFrameModel::setPayloadFilter(const QString &filterText, QueryFilterMode mode, QString *errorOut)
+{
+    const QString text = filterText.trimmed();
+    CanQuery::RuleSet newRuleSet;
+    QString newError;
+
+    if (!text.isEmpty())
+    {
+        const CanQuery::ParseResult parsed = CanQuery::parseRules(text);
+        if (!parsed.ok)
+        {
+            newError = parsed.error.message;
+            if (errorOut != nullptr)
+                *errorOut = newError;
+            mutex.lock();
+            payloadFilterError = newError;
+            mutex.unlock();
+            return false;
+        }
+        newRuleSet = parsed.ruleSet;
+    }
+
+    if (errorOut != nullptr)
+        errorOut->clear();
+
+    mutex.lock();
+    payloadFilterText = text;
+    payloadFilterMode = mode;
+    payloadFilterError.clear();
+    parsedRuleSet = newRuleSet;
+    payloadFilterActive = !parsedRuleSet.isEmpty();
+    recomputeBehaviorAnnotationsLocked();
+    mutex.unlock();
+
+    sendRefresh();
+    return true;
+}
+
+void CANFrameModel::setPayloadFilter(const QString &filterText, bool isExcludeMode)
+{
+    setPayloadFilter(filterText,
+                     isExcludeMode ? QueryFilterMode::Exclude : QueryFilterMode::Include,
+                     nullptr);
+}
+
+void CANFrameModel::clearPayloadFilter()
+{
+    mutex.lock();
+    payloadFilterActive = false;
+    payloadFilterMode = QueryFilterMode::Include;
+    payloadFilterText.clear();
+    payloadFilterError.clear();
+    parsedRuleSet = CanQuery::RuleSet{};
+    recomputeBehaviorAnnotationsLocked();
+    mutex.unlock();
+
+    sendRefresh();
+}
+
+bool CANFrameModel::isPayloadFilterActive() const
+{
+    return payloadFilterActive;
+}
+
+bool CANFrameModel::isPayloadFilterExclude() const
+{
+    return payloadFilterMode == QueryFilterMode::Exclude;
+}
+
+CANFrameModel::QueryFilterMode CANFrameModel::getPayloadFilterMode() const
+{
+    return payloadFilterMode;
+}
+
+QString CANFrameModel::getPayloadFilterText() const
+{
+    return payloadFilterText;
+}
+
+QString CANFrameModel::getPayloadFilterError() const
+{
+    return payloadFilterError;
+}
+
+void CANFrameModel::setCadenceShiftConfig(BehaviorDetectorMode mode, int tolerancePercent)
+{
+    const int clampedTol = qBound(5, tolerancePercent, 200);
+    mutex.lock();
+    if (cadenceShiftMode == mode && cadenceShiftTolerancePercent == clampedTol)
+    {
+        mutex.unlock();
+        return;
+    }
+    cadenceShiftMode = mode;
+    cadenceShiftTolerancePercent = clampedTol;
+    recomputeBehaviorAnnotationsLocked();
+    mutex.unlock();
+
+    sendRefresh();
+}
+
+CANFrameModel::BehaviorDetectorMode CANFrameModel::getCadenceShiftMode() const
+{
+    return cadenceShiftMode;
+}
+
+int CANFrameModel::getCadenceShiftTolerance() const
+{
+    return cadenceShiftTolerancePercent;
+}
+
+void CANFrameModel::setRepeatBurstConfig(BehaviorDetectorMode mode, int minRepeats, int maxRepeats)
+{
+    const int clampedMin = qBound(1, minRepeats, 10);
+    const int clampedMax = qBound(clampedMin, maxRepeats, 10);
+    mutex.lock();
+    if (repeatBurstMode == mode &&
+        repeatBurstMinRepeats == clampedMin &&
+        repeatBurstMaxRepeats == clampedMax)
+    {
+        mutex.unlock();
+        return;
+    }
+    repeatBurstMode = mode;
+    repeatBurstMinRepeats = clampedMin;
+    repeatBurstMaxRepeats = clampedMax;
+    recomputeBehaviorAnnotationsLocked();
+    mutex.unlock();
+
+    sendRefresh();
+}
+
+CANFrameModel::BehaviorDetectorMode CANFrameModel::getRepeatBurstMode() const
+{
+    return repeatBurstMode;
+}
+
+int CANFrameModel::getRepeatBurstMinRepeats() const
+{
+    return repeatBurstMinRepeats;
+}
+
+int CANFrameModel::getRepeatBurstMaxRepeats() const
+{
+    return repeatBurstMaxRepeats;
+}
+
+void CANFrameModel::setAutoIgnoreCounters(bool enabled)
+{
+    mutex.lock();
+    if (autoIgnoreCounters == enabled)
+    {
+        mutex.unlock();
+        return;
+    }
+    autoIgnoreCounters = enabled;
+    recomputeBehaviorAnnotationsLocked();
+    mutex.unlock();
+
+    sendRefresh();
+}
+
+bool CANFrameModel::getAutoIgnoreCounters() const
+{
+    return autoIgnoreCounters;
+}
+
+bool CANFrameModel::setBehaviorFilterConfig(const QString &filterText,
+                                            QueryFilterMode ruleMode,
+                                            BehaviorDetectorMode cadenceMode,
+                                            int cadenceTolerancePercent,
+                                            BehaviorDetectorMode burstMode,
+                                            int burstMinRepeats,
+                                            int burstMaxRepeats,
+                                            bool autoIgnore,
+                                            QString *errorOut)
+{
+    const QString text = filterText.trimmed();
+    CanQuery::RuleSet newRuleSet;
+    QString newError;
+    bool ok = true;
+
+    if (!text.isEmpty())
+    {
+        const CanQuery::ParseResult parsed = CanQuery::parseRules(text);
+        if (!parsed.ok)
+        {
+            ok = false;
+            newError = parsed.error.message;
+        }
+        else
+        {
+            newRuleSet = parsed.ruleSet;
+        }
+    }
+
+    if (errorOut != nullptr)
+        *errorOut = newError;
+
+    const int clampedTol = qBound(5, cadenceTolerancePercent, 200);
+    const int clampedMin = qBound(1, burstMinRepeats, 10);
+    const int clampedMax = qBound(clampedMin, burstMaxRepeats, 10);
+
+    mutex.lock();
+    if (ok)
+    {
+        payloadFilterText = text;
+        payloadFilterMode = ruleMode;
+        payloadFilterError.clear();
+        parsedRuleSet = newRuleSet;
+        payloadFilterActive = !parsedRuleSet.isEmpty();
+    }
+    else
+    {
+        payloadFilterError = newError;
+    }
+
+    cadenceShiftMode = cadenceMode;
+    cadenceShiftTolerancePercent = clampedTol;
+    repeatBurstMode = burstMode;
+    repeatBurstMinRepeats = clampedMin;
+    repeatBurstMaxRepeats = clampedMax;
+    autoIgnoreCounters = autoIgnore;
+
+    recomputeBehaviorAnnotationsLocked();
+    mutex.unlock();
+
+    sendRefresh();
+    return ok;
 }
 
 /*
@@ -422,7 +915,7 @@ void CANFrameModel::recalcOverwrite()
 
         idAugmented = frame.frameId();
         idAugmented = idAugmented + (frame.bus << 29ull);
-        if (filters[frame.frameId()] && busFilters[frame.bus])
+        if (passesFrameFilter(frame))
         {
             if (!overWriteFrames.contains(idAugmented))
             {
@@ -487,25 +980,104 @@ QVariant CANFrameModel::data(const QModelIndex &index, int role) const
 
     if (role == Qt::BackgroundRole)
     {
+        QColor bg = (index.row() % 2) ?
+            QApplication::palette().color(QPalette::Base) :
+            QApplication::palette().color(QPalette::AlternateBase);
+
         if (dbcHandler != nullptr && interpretFrames && !ignoreDBCColors)
         {
             DBC_MESSAGE *msg = dbcHandler->findMessage(thisFrame);
             if (msg != nullptr)
             {
-                return msg->bgColor;
+                bg = msg->bgColor;
+            }
+        }
+        else if (useColorsByCanId)
+        {
+            QString frameStr = Utility::formatCANID(thisFrame.frameId(), thisFrame.hasExtendedFrameFormat());
+            bg = Utility::colorForString(frameStr);
+        }
+
+        const FrameBehavior::FrameAnnotation *ann = annotationForFilteredRow(index.row());
+        if (ann != nullptr)
+        {
+            const bool isDark = bg.lightnessF() < 0.5;
+            bool hasPrimaryTint = false;
+
+            if (payloadFilterActive &&
+                payloadFilterMode == QueryFilterMode::Highlight &&
+                ann->hasFlag(FrameBehavior::AnnotationFlag::RuleMatched))
+            {
+                bg = blendTint(bg, QColor(59, 130, 246), isDark ? 0.24 : 0.16);
+                hasPrimaryTint = true;
+            }
+
+            if (repeatBurstMode != BehaviorDetectorMode::Off &&
+                ann->hasFlag(FrameBehavior::AnnotationFlag::RepeatBurst))
+            {
+                bg = blendTint(bg, QColor(20, 184, 166), isDark ? 0.24 : 0.18);
+                hasPrimaryTint = true;
+            }
+
+            if (cadenceShiftMode != BehaviorDetectorMode::Off &&
+                ann->hasFlag(FrameBehavior::AnnotationFlag::CadenceShift))
+            {
+                const qreal alpha = (index.column() == int(Column::TimeStamp))
+                    ? (isDark ? 0.36 : 0.30)
+                    : (isDark ? 0.10 : 0.08);
+                bg = blendTint(bg, QColor(245, 158, 11), alpha);
+                hasPrimaryTint = true;
+            }
+
+            if (!hasPrimaryTint && ann->hasFlag(FrameBehavior::AnnotationFlag::ContextFrame))
+            {
+                bg = blendTint(bg, QColor(128, 128, 128), isDark ? 0.12 : 0.08);
             }
         }
 
-        if (useColorsByCanId)
-        {
-            QString frameStr = Utility::formatCANID(thisFrame.frameId(), thisFrame.hasExtendedFrameFormat());
-            // Color rows by the value in the "category" column
-            return QBrush(Utility::colorForString(frameStr));
-        }
+        return QBrush(bg);
+    }
 
-        return (index.row() % 2) ?
-            QApplication::palette().color(QPalette::Base) :
-            QApplication::palette().color(QPalette::AlternateBase);
+    if (role == Qt::ToolTipRole)
+    {
+        const FrameBehavior::FrameAnnotation *ann = annotationForFilteredRow(index.row());
+        if (ann != nullptr)
+        {
+            QStringList notes;
+            if (index.column() == int(Column::TimeStamp) &&
+                cadenceShiftMode != BehaviorDetectorMode::Off &&
+                ann->hasFlag(FrameBehavior::AnnotationFlag::CadenceShift))
+            {
+                if (ann->deltaTimeUs >= 0 && ann->baselinePeriodUs > 0)
+                {
+                    notes.append(tr("Cadence shift: dt %1 ms (baseline %2 ms)")
+                                     .arg(ann->deltaTimeUs / 1000.0, 0, 'f', 2)
+                                     .arg(ann->baselinePeriodUs / 1000.0, 0, 'f', 2));
+                }
+                else
+                {
+                    notes.append(tr("Cadence shift"));
+                }
+            }
+            if (repeatBurstMode != BehaviorDetectorMode::Off &&
+                ann->hasFlag(FrameBehavior::AnnotationFlag::RepeatBurst))
+            {
+                notes.append(tr("Repeat burst"));
+            }
+            if (payloadFilterActive &&
+                payloadFilterMode == QueryFilterMode::Highlight &&
+                ann->hasFlag(FrameBehavior::AnnotationFlag::RuleMatched))
+            {
+                notes.append(tr("Matches rule filter"));
+            }
+            if (ann->hasFlag(FrameBehavior::AnnotationFlag::ContextFrame))
+            {
+                notes.append(tr("Context frame (+/-1)"));
+            }
+            if (!notes.isEmpty())
+                return notes.join(QStringLiteral(" | "));
+        }
+        return QVariant();
     }
 
     if (role == Qt::ForegroundRole)
@@ -777,57 +1349,102 @@ void CANFrameModel::addFrame(const CANFrame& frame, bool autoRefresh = false)
         needFilterRefresh = true;
     }
 
+    tempFrame.originalIndex = frames.count(); ///< The frames original number --AI Helped Here
+    try
+    {
+        frames.append(tempFrame);
+    }
+    catch (const std::exception& ex)
+    {
+        qDebug() << "addFrame failed to append. App is probably going to crash. frames.length(): " << frames.length() << " Exception: " << ex.what();
+        mutex.unlock();
+        return;
+    }
+
+    const FrameBehavior::IngestResult ingestRes = behaviorAnalyzer.ingest(tempFrame);
+    behaviorAnnotations.append(ingestRes.annotation);
+
+    QVector<int> allUpdatedIndices;
+    const auto &analyzerAnnotations = behaviorAnalyzer.annotations();
+    for (const int idx : ingestRes.retroactivelyUpdatedIndices)
+    {
+        if (idx >= 0 && idx < behaviorAnnotations.size() && idx < analyzerAnnotations.size())
+        {
+            behaviorAnnotations[idx] = analyzerAnnotations[idx];
+            allUpdatedIndices.append(idx);
+        }
+    }
+    applyIncrementalContextLocked(tempFrame.originalIndex,
+                                  ingestRes.retroactivelyUpdatedIndices,
+                                  allUpdatedIndices);
+
     if (!overwriteDups)
     {
-        try
+        bool rebuiltFiltered = false;
+        if (!allUpdatedIndices.isEmpty())
         {
-            tempFrame.originalIndex = frames.count(); ///< The frames original number --AI Helped Here
-            frames.append(tempFrame);
-
-            if (filters[tempFrame.frameId()] && busFilters[tempFrame.bus])
+            if (hasShowOnlyBehaviorDetector())
             {
-                if (autoRefresh) beginInsertRows(QModelIndex(), filteredFrames.count(), filteredFrames.count());
-                tempFrame.frameCount = 1;
-                filteredFrames.append(tempFrame);
-                if (autoRefresh) endInsertRows();
+                if (autoRefresh)
+                {
+                    beginResetModel();
+                    filteredFrames.clear();
+                    for (int i = 0; i < frames.count(); ++i)
+                    {
+                        if (passesFrameFilter(frames[i]))
+                            filteredFrames.append(frames[i]);
+                    }
+                    endResetModel();
+                    rebuiltFiltered = true;
+                }
+                else
+                {
+                    needBehaviorFilteredRebuild = true;
+                }
+            }
+            else if (autoRefresh)
+            {
+                for (const int updatedOrigIdx : allUpdatedIndices)
+                {
+                    for (int row = filteredFrames.count() - 1; row >= 0; --row)
+                    {
+                        if (filteredFrames[row].originalIndex == updatedOrigIdx)
+                        {
+                            const QModelIndex topLeft = index(row, 0);
+                            const QModelIndex bottomRight = index(row, int(Column::NUM_COLUMN) - 1);
+                            emit dataChanged(topLeft, bottomRight,
+                                             {Qt::BackgroundRole, Qt::ToolTipRole, ChangedBytesRole});
+                            break;
+                        }
+                    }
+                }
             }
         }
-        catch (const std::exception& ex)
+
+        if (!rebuiltFiltered && passesFrameFilter(tempFrame))
         {
-            qDebug() << "addFrame failed to append. App is probably going to crash. frames.length(): " << frames.length() << " Exception: " << ex.what();
+            if (autoRefresh) beginInsertRows(QModelIndex(), filteredFrames.count(), filteredFrames.count());
+            tempFrame.frameCount = 1;
+            filteredFrames.append(tempFrame);
+            if (autoRefresh) endInsertRows();
         }
     }
     else //yes, overwrite dups
     {
-        bool found = false;
-//        for (int i = 0; i < frames.count(); i++)
-//        {
-//            if ( (frames[i].frameId() == tempFrame.frameId()) && (frames[i].bus == tempFrame.bus) )
-//            {
-//                tempFrame.frameCount = frames[i].frameCount + 1;
-//                tempFrame.timedelta = tempFrame.timeStamp().microSeconds() - frames[i].timeStamp().microSeconds();
-//                frames.replace(i, tempFrame);
-//                found = true;
-//                break;
-//            }
-//        }
+        int existingIdx = -1;
         for (int i = 0; i < filteredFrames.count(); i++)
         {
-            if ( (filteredFrames[i].frameId() == tempFrame.frameId()) && (filteredFrames[i].bus == tempFrame.bus) )
+            if ((filteredFrames[i].frameId() == tempFrame.frameId()) &&
+                (filteredFrames[i].bus == tempFrame.bus))
             {
-                tempFrame.frameCount = filteredFrames[i].frameCount + 1;
-                tempFrame.timedelta = frameTimestampMicros(tempFrame) - frameTimestampMicros(filteredFrames[i]);
-                filteredFrames.replace(i, tempFrame);
-                found = true;
+                existingIdx = i;
                 break;
             }
         }
-        tempFrame.originalIndex = frames.count(); ///< The frames original number --AI Helped Here
-        frames.append(tempFrame);
-        if (!found)
+
+        if (existingIdx < 0)
         {
-            //frames.append(tempFrame);
-            if (filters[tempFrame.frameId()] && busFilters[tempFrame.bus])
+            if (passesFrameFilter(tempFrame))
             {
                 if (autoRefresh) beginInsertRows(QModelIndex(), filteredFrames.count(), filteredFrames.count());
                 tempFrame.frameCount = 1;
@@ -838,14 +1455,19 @@ void CANFrameModel::addFrame(const CANFrame& frame, bool autoRefresh = false)
         }
         else
         {
-            for (int j = 0; j < filteredFrames.count(); j++)
+            tempFrame.frameCount = filteredFrames[existingIdx].frameCount + 1;
+            tempFrame.timedelta = frameTimestampMicros(tempFrame) - frameTimestampMicros(filteredFrames[existingIdx]);
+            if (passesFrameFilter(tempFrame))
             {
-                if ( (filteredFrames[j].frameId() == tempFrame.frameId()) && (filteredFrames[j].bus == tempFrame.bus) )
-                {
-                    if (autoRefresh) beginResetModel();
-                    filteredFrames.replace(j, tempFrame);
-                    if (autoRefresh) endResetModel();
-                }
+                if (autoRefresh) beginResetModel();
+                filteredFrames.replace(existingIdx, tempFrame);
+                if (autoRefresh) endResetModel();
+            }
+            else
+            {
+                if (autoRefresh) beginResetModel();
+                filteredFrames.remove(existingIdx);
+                if (autoRefresh) endResetModel();
             }
         }
     }
@@ -859,18 +1481,18 @@ void CANFrameModel::addFrames(const CANConnection*, const QVector<CANFrame>& pFr
     if(frames.length() > frames.capacity() * 0.99)
     {
         mutex.lock();
-        // qDebug() << "Frames count: " << frames.length() << " of " << frames.capacity() << " capacity, removing first " << (int)(frames.capacity() * 0.05) << " frames";
         frames.remove(0, (int)(frames.capacity() * 0.05));
-        // qDebug() << "Frames removed, new count: " << frames.length();
+        for (int i = 0; i < frames.count(); ++i)
+            frames[i].originalIndex = i;
+        recomputeBehaviorAnnotationsLocked();
+        needBehaviorFilteredRebuild = true;
         mutex.unlock();
     }
 
     if(filteredFrames.length() > filteredFrames.capacity() * 0.99)
     {
         mutex.lock();
-        // qDebug() << "filteredFrames count: " << filteredFrames.length() << " of " << filteredFrames.capacity() << " capacity, removing first " << (int)(filteredFrames.capacity() * 0.05) << " frames";
         filteredFrames.remove(0, (int)(filteredFrames.capacity() * 0.05));
-        // qDebug() << "filteredFrames removed, new count: " << filteredFrames.length();
         mutex.unlock();
     }
 
@@ -895,22 +1517,23 @@ void CANFrameModel::sendRefresh()
     }
     else
     {
+        mutex.lock();
         QVector<CANFrame> tempContainer;
         int count = frames.count();
         for (int i = 0; i < count; i++)
         {
-            if (filters[frames[i].frameId()] && busFilters[frames[i].bus])
+            if (passesFrameFilter(frames[i]))
             {
                 tempContainer.append(frames[i]);
             }
         }
 
-        mutex.lock();
         beginResetModel();
         filteredFrames.clear();
         filteredFrames.append(tempContainer);
         filteredFrames.reserve(preallocSize);
         lastUpdateNumFrames = 0;
+        needBehaviorFilteredRebuild = false;
         endResetModel();
         mutex.unlock();
     }
@@ -927,13 +1550,14 @@ void CANFrameModel::sendRefresh(int pos)
 //have to send thousands of messages per second
 int CANFrameModel::sendBulkRefresh()
 {
-    //int num = filteredFrames.count() - lastUpdateNumFrames;
-    if (lastUpdateNumFrames <= 0) return 0;
+    if (lastUpdateNumFrames <= 0 && !needBehaviorFilteredRebuild) return 0;
 
-    if (lastUpdateNumFrames == 0 && !overwriteDups) return 0;
-    //if (filteredFrames.count() == 0) return 0;
-
-    //qDebug() << "Bulk refresh of " << lastUpdateNumFrames;
+    if (needBehaviorFilteredRebuild)
+    {
+        const int num = lastUpdateNumFrames;
+        sendRefresh();
+        return num;
+    }
 
     beginResetModel();
     endResetModel();
@@ -950,6 +1574,9 @@ void CANFrameModel::clearFrames()
     this->beginResetModel();
     frames.clear();
     filteredFrames.clear();
+    behaviorAnnotations.clear();
+    behaviorAnalyzer.reset();
+    needBehaviorFilteredRebuild = false;
     if(filtersPersistDuringClear == false)
     {
         filters.clear();
@@ -971,39 +1598,95 @@ void CANFrameModel::clearFrames()
  */
 void CANFrameModel::insertFrames(const QVector<CANFrame> &newFrames)
 {
-    //not resetting the model here because the serial worker automatically does a bulk refresh every 1/4 second
-    //and that refresh will cause the view to update. If you do both it usually ends up thinking you have
-    //double the number of frames.
-    //beginResetModel();
     mutex.lock();
-    int insertedFiltered = 0;
-    for (int i = 0; i < newFrames.count(); i++)
+    const bool wasEmpty = frames.isEmpty();
+
+    if (wasEmpty)
     {
-        CANFrame tempFrame = newFrames[i];
-        tempFrame.originalIndex = frames.count(); ///< The frames original number --AI Helped Here
+        for (int i = 0; i < newFrames.count(); i++)
+        {
+            CANFrame tempFrame = newFrames[i];
+            tempFrame.originalIndex = frames.count(); ///< The frames original number --AI Helped Here
+            frames.append(tempFrame);
 
-        frames.append(tempFrame);
+            if (!filters.contains(tempFrame.frameId())) {
+                filters.insert(tempFrame.frameId(), true);
+                needFilterRefresh = true;
+            }
 
-        if (!filters.contains(tempFrame.frameId())) {
-            filters.insert(tempFrame.frameId(), true);
-            needFilterRefresh = true;
+            if (!busFilters.contains(tempFrame.bus)) {
+                busFilters.insert(tempFrame.bus, true);
+                needFilterRefresh = true;
+            }
         }
 
-        if (!busFilters.contains(tempFrame.bus)) {
-            busFilters.insert(tempFrame.bus, true);
-            needFilterRefresh = true;
-        }
+        recomputeBehaviorAnnotationsLocked();
 
-        if (filters[tempFrame.frameId()] && busFilters[tempFrame.bus]) {
-            insertedFiltered++;
-            filteredFrames.append(tempFrame);
+        filteredFrames.clear();
+        for (int i = 0; i < frames.count(); i++)
+        {
+            if (passesFrameFilter(frames[i]))
+                filteredFrames.append(frames[i]);
         }
     }
+    else
+    {
+        bool anyRetroUpdated = false;
+        for (int i = 0; i < newFrames.count(); i++)
+        {
+            CANFrame tempFrame = newFrames[i];
+            tempFrame.originalIndex = frames.count(); ///< The frames original number --AI Helped Here
+            frames.append(tempFrame);
+
+            if (!filters.contains(tempFrame.frameId())) {
+                filters.insert(tempFrame.frameId(), true);
+                needFilterRefresh = true;
+            }
+
+            if (!busFilters.contains(tempFrame.bus)) {
+                busFilters.insert(tempFrame.bus, true);
+                needFilterRefresh = true;
+            }
+
+            const FrameBehavior::IngestResult res = behaviorAnalyzer.ingest(tempFrame);
+            behaviorAnnotations.append(res.annotation);
+
+            QVector<int> updatedIndices;
+            const auto &analyzerAnnotations = behaviorAnalyzer.annotations();
+            for (const int idx : res.retroactivelyUpdatedIndices)
+            {
+                if (idx >= 0 && idx < behaviorAnnotations.size() && idx < analyzerAnnotations.size())
+                {
+                    behaviorAnnotations[idx] = analyzerAnnotations[idx];
+                    updatedIndices.append(idx);
+                }
+            }
+            applyIncrementalContextLocked(tempFrame.originalIndex,
+                                          res.retroactivelyUpdatedIndices,
+                                          updatedIndices);
+            if (!updatedIndices.isEmpty())
+                anyRetroUpdated = true;
+
+            if (!hasShowOnlyBehaviorDetector() && passesFrameFilter(tempFrame))
+            {
+                filteredFrames.append(tempFrame);
+            }
+        }
+
+        if (hasShowOnlyBehaviorDetector() && (anyRetroUpdated || !newFrames.isEmpty()))
+        {
+            filteredFrames.clear();
+            for (int i = 0; i < frames.count(); i++)
+            {
+                if (passesFrameFilter(frames[i]))
+                    filteredFrames.append(frames[i]);
+            }
+        }
+    }
+
     lastUpdateNumFrames = newFrames.count();
     mutex.unlock();
-    //endResetModel();
-    //beginInsertRows(QModelIndex(), filteredFrames.count() + 1, filteredFrames.count() + insertedFiltered);
-    //endInsertRows();
+
     if (needFilterRefresh) emit updatedFiltersList();
 }
 
@@ -1039,50 +1722,160 @@ int CANFrameModel::findFilteredRowByOriginalIndex(int originalIndex) const ///< 
 
 void CANFrameModel::loadFilterFile(QString filename)
 {
-    QFile *inFile = new QFile(filename);
-    QByteArray line;
-    int ID;
-
-    if (!inFile->open(QIODevice::ReadOnly | QIODevice::Text))
+    QFile inFile(filename);
+    if (!inFile.open(QIODevice::ReadOnly | QIODevice::Text))
         return;
 
     filters.clear();
     busFilters.clear();
 
-    while (!inFile->atEnd()) {
-        line = inFile->readLine().simplified();
+    QString loadedRuleText;
+    QueryFilterMode loadedRuleMode = QueryFilterMode::Include;
+    BehaviorDetectorMode loadedCadenceMode = BehaviorDetectorMode::Off;
+    int loadedCadenceTolerance = 25;
+    BehaviorDetectorMode loadedBurstMode = BehaviorDetectorMode::Off;
+    int loadedBurstMin = 3;
+    int loadedBurstMax = 3;
+    bool loadedAutoIgnore = true;
+
+    while (!inFile.atEnd())
+    {
+        const QByteArray line = inFile.readLine().simplified();
+        if (line.startsWith("PAYLOAD_FILTER,"))
+        {
+            const QString lineStr = QString::fromUtf8(line);
+            const QStringList tokens = lineStr.split(',');
+            if (tokens.size() >= 3)
+            {
+                loadedRuleMode = queryModeFromToken(tokens[1]);
+                loadedRuleText = tokens.mid(2).join(',');
+            }
+            continue;
+        }
+        if (line.startsWith("BEHAVIOR_CADENCE,"))
+        {
+            const QStringList tokens = QString::fromUtf8(line).split(',');
+            if (tokens.size() >= 2)
+                loadedCadenceMode = detectorModeFromToken(tokens[1]);
+            if (tokens.size() >= 3)
+            {
+                bool ok = false;
+                const int tol = tokens[2].trimmed().toInt(&ok);
+                if (ok)
+                    loadedCadenceTolerance = qBound(5, tol, 200);
+            }
+            continue;
+        }
+        if (line.startsWith("BEHAVIOR_BURST,"))
+        {
+            const QStringList tokens = QString::fromUtf8(line).split(',');
+            if (tokens.size() >= 2)
+                loadedBurstMode = detectorModeFromToken(tokens[1]);
+            if (tokens.size() >= 3)
+            {
+                bool ok = false;
+                const int minRep = tokens[2].trimmed().toInt(&ok);
+                if (ok)
+                    loadedBurstMin = qBound(1, minRep, 10);
+            }
+            if (tokens.size() >= 4)
+            {
+                bool ok = false;
+                const int maxRep = tokens[3].trimmed().toInt(&ok);
+                if (ok)
+                    loadedBurstMax = qBound(loadedBurstMin, maxRep, 10);
+            }
+            else
+            {
+                loadedBurstMax = loadedBurstMin;
+            }
+            continue;
+        }
+        if (line.startsWith("BEHAVIOR_AUTO_IGNORE_COUNTERS,"))
+        {
+            const QStringList tokens = QString::fromUtf8(line).split(',');
+            if (tokens.size() >= 2)
+            {
+                const QString val = tokens[1].trimmed().toUpper();
+                loadedAutoIgnore = (val == QStringLiteral("T") ||
+                                    val == QStringLiteral("1") ||
+                                    val == QStringLiteral("TRUE"));
+            }
+            continue;
+        }
         if (line.length() > 2)
         {
-            QList<QByteArray> tokens = line.split(',');
-            ID = tokens[0].toInt(nullptr, 16);
-            if (tokens[1].toUpper() == "T") filters.insert(ID, true);
-                else filters.insert(ID, false);
+            const QList<QByteArray> tokens = line.split(',');
+            if (tokens.size() >= 2)
+            {
+                bool ok = false;
+                const int id = tokens[0].toInt(&ok, 16);
+                if (ok)
+                {
+                    if (tokens[1].toUpper() == "T") filters.insert(id, true);
+                    else filters.insert(id, false);
+                }
+            }
         }
     }
-    inFile->close();
+    inFile.close();
 
-    sendRefresh();
+    setBehaviorFilterConfig(loadedRuleText,
+                            loadedRuleMode,
+                            loadedCadenceMode,
+                            loadedCadenceTolerance,
+                            loadedBurstMode,
+                            loadedBurstMin,
+                            loadedBurstMax,
+                            loadedAutoIgnore);
 
     emit updatedFiltersList();
 }
 
 void CANFrameModel::saveFilterFile(QString filename)
 {
-    QFile *outFile = new QFile(filename);
+    QFile outFile(filename);
 
-    if (!outFile->open(QIODevice::WriteOnly | QIODevice::Text))
+    if (!outFile.open(QIODevice::WriteOnly | QIODevice::Text))
         return;
+
+    if (!payloadFilterText.isEmpty())
+    {
+        outFile.write("PAYLOAD_FILTER,");
+        outFile.write(queryModeToToken(payloadFilterMode).toUtf8());
+        outFile.putChar(',');
+        outFile.write(payloadFilterText.toUtf8());
+        outFile.write("\n");
+    }
+
+    outFile.write("BEHAVIOR_CADENCE,");
+    outFile.write(detectorModeToToken(cadenceShiftMode).toUtf8());
+    outFile.putChar(',');
+    outFile.write(QByteArray::number(cadenceShiftTolerancePercent));
+    outFile.write("\n");
+
+    outFile.write("BEHAVIOR_BURST,");
+    outFile.write(detectorModeToToken(repeatBurstMode).toUtf8());
+    outFile.putChar(',');
+    outFile.write(QByteArray::number(repeatBurstMinRepeats));
+    outFile.putChar(',');
+    outFile.write(QByteArray::number(repeatBurstMaxRepeats));
+    outFile.write("\n");
+
+    outFile.write("BEHAVIOR_AUTO_IGNORE_COUNTERS,");
+    outFile.putChar(autoIgnoreCounters ? 'T' : 'F');
+    outFile.write("\n");
 
     QMap<int, bool>::const_iterator it;
     for (it = filters.begin(); it != filters.end(); ++it)
     {
-        outFile->write(QString::number(it.key(), 16).toUtf8());
-        outFile->putChar(',');
-        if (it.value()) outFile->putChar('T');
-            else outFile->putChar('F');
-        outFile->write("\n");
+        outFile.write(QString::number(it.key(), 16).toUtf8());
+        outFile.putChar(',');
+        if (it.value()) outFile.putChar('T');
+        else outFile.putChar('F');
+        outFile.write("\n");
     }
-    outFile->close();
+    outFile.close();
 }
 
 bool CANFrameModel::needsFilterRefresh()
@@ -1100,50 +1893,20 @@ QByteArray CANFrameModel::getRawPayloadForRow(int filteredRow) const
 
 QByteArray CANFrameModel::getChangedByteMaskForRow(int filteredRow) const
 {
-    QByteArray mask;
-
-    if (filteredRow < 0 || filteredRow >= filteredFrames.count()) return mask;
+    if (filteredRow < 0 || filteredRow >= filteredFrames.count())
+        return QByteArray();
 
     const CANFrame &current = filteredFrames[filteredRow];
-    const QByteArray currentPayload = current.payload();
-    const int dataLen = currentPayload.size();
-    if (dataLen <= 0) return mask;
+    const int dataLen = current.payload().size();
+    if (dataLen <= 0)
+        return QByteArray();
 
-    mask.fill(char(0), dataLen);
+    const FrameBehavior::FrameAnnotation *ann = annotationForFilteredRow(filteredRow);
+    if (ann == nullptr)
+        return QByteArray(dataLen, '\0');
 
-    int sourceIdx = current.originalIndex;
-    if (sourceIdx <= 0 || sourceIdx >= frames.count()) return mask;
-
-    const CANFrame *previous = nullptr;
-
-    for (int i = sourceIdx - 1; i >= 0; --i)
-    {
-        const CANFrame &candidate = frames[i];
-        if (candidate.bus != current.bus) continue;
-        if (candidate.frameId() != current.frameId()) continue;
-        if (candidate.frameType() != QCanBusFrame::DataFrame) continue;
-
-        previous = &candidate;
-        break;
-    }
-
-    if (!previous) return mask;
-
-    const QByteArray previousPayload = previous->payload();
-    const int compareLen = qMin(currentPayload.size(), previousPayload.size());
-
-    for (int i = 0; i < compareLen; ++i)
-    {
-        if (currentPayload[i] != previousPayload[i])
-            mask[i] = 1;
-    }
-
-    for (int i = compareLen; i < currentPayload.size(); ++i)
-    {
-        mask[i] = 1;
-    }
-
-    return mask;
+    return FrameBehavior::FrameBehaviorAnalyzer::bitmaskToByteArray(
+        ann->effectiveChangedByteMask, dataLen);
 }
 
 /*

@@ -343,6 +343,59 @@ connect(
     connect(ui->btnNormalize, &QAbstractButton::clicked, this, &MainWindow::normalizeTiming);
     connect(ui->btnFilterAll, &QAbstractButton::clicked, this, &MainWindow::filterSetAll);
     connect(ui->btnFilterNone, &QAbstractButton::clicked, this, &MainWindow::filterClearAll);
+    connect(ui->btnFilterSearch, &QAbstractButton::clicked, this, &MainWindow::on_btnFilterSearch_clicked);
+
+    if (ui->linePayloadFilter != nullptr)
+    {
+        payloadFilterDefaultToolTip = ui->linePayloadFilter->toolTip();
+    }
+    if (ui->comboPayloadFilterMode != nullptr)
+    {
+        ui->comboPayloadFilterMode->addItem(tr("Include (Show)"), int(CANFrameModel::QueryFilterMode::Include));
+        ui->comboPayloadFilterMode->addItem(tr("Exclude (Hide)"), int(CANFrameModel::QueryFilterMode::Exclude));
+        ui->comboPayloadFilterMode->addItem(tr("Highlight"), int(CANFrameModel::QueryFilterMode::Highlight));
+    }
+    auto populateDetectorCombo = [this](QComboBox *combo) {
+        if (combo == nullptr) return;
+        combo->addItem(tr("Off"), int(CANFrameModel::BehaviorDetectorMode::Off));
+        combo->addItem(tr("Highlight"), int(CANFrameModel::BehaviorDetectorMode::Highlight));
+        combo->addItem(tr("Show Only"), int(CANFrameModel::BehaviorDetectorMode::ShowOnly));
+        combo->addItem(tr("Show Only (\u00B11 ctx)"), int(CANFrameModel::BehaviorDetectorMode::ShowOnlyWithContext));
+    };
+    populateDetectorCombo(ui->comboCadenceShiftMode);
+    populateDetectorCombo(ui->comboRepeatBurstMode);
+
+    if (ui->comboRepeatBurstCount != nullptr)
+    {
+        ui->comboRepeatBurstCount->addItem(tr("3x"), 303);
+        ui->comboRepeatBurstCount->addItem(tr("4x"), 404);
+        ui->comboRepeatBurstCount->addItem(tr("5x"), 505);
+        ui->comboRepeatBurstCount->addItem(tr("3..5x"), 305);
+    }
+
+    connect(ui->btnApplyPayloadFilter, &QAbstractButton::clicked, this, &MainWindow::applyPayloadFilter);
+    connect(ui->btnClearPayloadFilter, &QAbstractButton::clicked, this, &MainWindow::clearPayloadFilter);
+    connect(ui->linePayloadFilter, &QLineEdit::returnPressed, this, &MainWindow::applyPayloadFilter);
+    connect(ui->linePayloadFilter, &QLineEdit::textChanged, this, &MainWindow::validatePayloadFilterInput);
+    connect(ui->comboPayloadFilterMode, QOverload<int>::of(&QComboBox::currentIndexChanged),
+            this, [this](int) {
+                if (ui->linePayloadFilter != nullptr &&
+                    (!ui->linePayloadFilter->text().trimmed().isEmpty() ||
+                     (model != nullptr && model->isPayloadFilterActive())))
+                {
+                    applyPayloadFilter();
+                }
+            });
+    connect(ui->comboCadenceShiftMode, QOverload<int>::of(&QComboBox::currentIndexChanged),
+            this, &MainWindow::applyBehaviorDetectorSettings);
+    connect(ui->spinCadenceTolerance, QOverload<int>::of(&QSpinBox::valueChanged),
+            this, &MainWindow::applyBehaviorDetectorSettings);
+    connect(ui->comboRepeatBurstMode, QOverload<int>::of(&QComboBox::currentIndexChanged),
+            this, &MainWindow::applyBehaviorDetectorSettings);
+    connect(ui->comboRepeatBurstCount, QOverload<int>::of(&QComboBox::currentIndexChanged),
+            this, &MainWindow::applyBehaviorDetectorSettings);
+    connect(ui->checkAutoIgnoreCounters, &QCheckBox::toggled,
+            this, &MainWindow::applyBehaviorDetectorSettings);
     connect(ui->frameFilterSearch, &QPlainTextEdit::textChanged, this, [this]()
         {
             filterFrameFilterList(
@@ -763,6 +816,48 @@ void MainWindow::readUpdateableSettings()
 
     CSVAbsTime = settings.value("Main/CSVAbsTime", false).toBool();
 
+    const QString savedPayloadText = settings.value("Filters/PayloadFilterText", QString()).toString();
+    const bool savedPayloadActive = settings.value("Filters/PayloadFilterActive", false).toBool();
+    CANFrameModel::QueryFilterMode savedRuleMode = CANFrameModel::QueryFilterMode::Include;
+    if (settings.contains("Filters/PayloadFilterMode"))
+    {
+        const int modeInt = qBound(0, settings.value("Filters/PayloadFilterMode", 0).toInt(), 2);
+        savedRuleMode = static_cast<CANFrameModel::QueryFilterMode>(modeInt);
+    }
+    else if (settings.value("Filters/PayloadFilterExclude", false).toBool())
+    {
+        savedRuleMode = CANFrameModel::QueryFilterMode::Exclude;
+    }
+
+    const auto savedCadenceMode = static_cast<CANFrameModel::BehaviorDetectorMode>(
+        qBound(0, settings.value("Filters/CadenceShiftMode", 0).toInt(), 3));
+    const int savedCadenceTol = qBound(5, settings.value("Filters/CadenceShiftTolerance", 25).toInt(), 200);
+    const auto savedBurstMode = static_cast<CANFrameModel::BehaviorDetectorMode>(
+        qBound(0, settings.value("Filters/RepeatBurstMode", 0).toInt(), 3));
+    const int savedBurstMin = qBound(1, settings.value("Filters/RepeatBurstMin", 3).toInt(), 10);
+    const int savedBurstMax = qBound(savedBurstMin, settings.value("Filters/RepeatBurstMax", savedBurstMin).toInt(), 10);
+    const bool savedAutoIgnore = settings.value("Filters/AutoIgnoreCounters", true).toBool();
+
+    const QString effectiveRuleText = savedPayloadActive ? savedPayloadText : QString();
+    if (model != nullptr)
+    {
+        model->setBehaviorFilterConfig(effectiveRuleText,
+                                       savedRuleMode,
+                                       savedCadenceMode,
+                                       savedCadenceTol,
+                                       savedBurstMode,
+                                       savedBurstMin,
+                                       savedBurstMax,
+                                       savedAutoIgnore);
+    }
+    syncBehaviorFilterUiFromModel();
+    if (ui->linePayloadFilter != nullptr && !savedPayloadActive && !savedPayloadText.isEmpty())
+    {
+        const QSignalBlocker blocker(ui->linePayloadFilter);
+        ui->linePayloadFilter->setText(savedPayloadText);
+        validatePayloadFilterInput(savedPayloadText);
+    }
+
     updateFilterList();    
 }    
 
@@ -776,6 +871,8 @@ void MainWindow::writeSettings()
         settings.setValue("Main/WindowSize", size());
         settings.setValue("Main/WindowPos", pos());
     }
+
+    saveBehaviorFilterSettings();
 
     settings.setValue("Main/TimeColumn",
         ui->canFramesView->columnWidth(int(Column::TimeStamp)));
@@ -1273,6 +1370,8 @@ void MainWindow::updateFilterList()
 
     if (ui->frameFilterSearch != nullptr)
         filterFrameFilterList(ui->frameFilterSearch->toPlainText());
+
+    syncBehaviorFilterUiFromModel();
 }
 
 void MainWindow::filterListItemChanged(QListWidgetItem *item)
@@ -1354,6 +1453,255 @@ void MainWindow::filterClearAll()
     model->setAllFilters(false);
 
     MainWindow::clearInspectDock();
+}
+
+void MainWindow::on_btnFilterSearch_clicked()
+{
+    if (model == nullptr || ui == nullptr || ui->listFilters == nullptr)
+        return;
+
+    const QString searchText = ui->frameFilterSearch ? ui->frameFilterSearch->toPlainText().trimmed() : QString();
+
+    if (searchText.isEmpty())
+    {
+        filterSetAll();
+        return;
+    }
+
+    QSet<uint32_t> matchingIds;
+    for (int i = 0; i < ui->listFilters->count(); ++i)
+    {
+        QListWidgetItem *item = ui->listFilters->item(i);
+        if (item != nullptr && !item->isHidden())
+        {
+            matchingIds.insert(FilterUtility::getIdAsInt(item));
+        }
+    }
+
+    if (matchingIds.isEmpty())
+    {
+        filterClearAll();
+        return;
+    }
+
+    filterToFrameIds(matchingIds);
+}
+
+void MainWindow::validatePayloadFilterInput(const QString &text)
+{
+    if (ui == nullptr || ui->linePayloadFilter == nullptr)
+        return;
+
+    const QString trimmed = text.trimmed();
+    if (trimmed.isEmpty())
+    {
+        ui->linePayloadFilter->setStyleSheet(QString());
+        ui->linePayloadFilter->setToolTip(payloadFilterDefaultToolTip);
+        return;
+    }
+
+    const CanQuery::ParseResult parsed = CanQuery::parseRules(trimmed);
+    if (parsed.ok)
+    {
+        ui->linePayloadFilter->setStyleSheet(QString());
+        ui->linePayloadFilter->setToolTip(payloadFilterDefaultToolTip);
+    }
+    else
+    {
+        ui->linePayloadFilter->setStyleSheet(
+            QStringLiteral("QLineEdit { border: 1px solid #d9534f; border-radius: 2px; }"));
+        ui->linePayloadFilter->setToolTip(
+            tr("Syntax error: %1").arg(parsed.error.message));
+    }
+}
+
+void MainWindow::syncBehaviorFilterUiFromModel()
+{
+    if (ui == nullptr || model == nullptr)
+        return;
+
+    if (ui->linePayloadFilter != nullptr && !ui->linePayloadFilter->hasFocus())
+    {
+        const QSignalBlocker blocker(ui->linePayloadFilter);
+        const QString modelText = model->getPayloadFilterText();
+        if (ui->linePayloadFilter->text() != modelText)
+        {
+            ui->linePayloadFilter->setText(modelText);
+        }
+        validatePayloadFilterInput(modelText);
+    }
+
+    if (ui->comboPayloadFilterMode != nullptr)
+    {
+        const QSignalBlocker blocker(ui->comboPayloadFilterMode);
+        const int idx = ui->comboPayloadFilterMode->findData(int(model->getPayloadFilterMode()));
+        if (idx >= 0)
+            ui->comboPayloadFilterMode->setCurrentIndex(idx);
+    }
+
+    if (ui->comboCadenceShiftMode != nullptr)
+    {
+        const QSignalBlocker blocker(ui->comboCadenceShiftMode);
+        const int idx = ui->comboCadenceShiftMode->findData(int(model->getCadenceShiftMode()));
+        if (idx >= 0)
+            ui->comboCadenceShiftMode->setCurrentIndex(idx);
+    }
+
+    if (ui->spinCadenceTolerance != nullptr)
+    {
+        const QSignalBlocker blocker(ui->spinCadenceTolerance);
+        ui->spinCadenceTolerance->setValue(model->getCadenceShiftTolerance());
+    }
+
+    if (ui->comboRepeatBurstMode != nullptr)
+    {
+        const QSignalBlocker blocker(ui->comboRepeatBurstMode);
+        const int idx = ui->comboRepeatBurstMode->findData(int(model->getRepeatBurstMode()));
+        if (idx >= 0)
+            ui->comboRepeatBurstMode->setCurrentIndex(idx);
+    }
+
+    if (ui->comboRepeatBurstCount != nullptr)
+    {
+        const QSignalBlocker blocker(ui->comboRepeatBurstCount);
+        const int encoded = model->getRepeatBurstMinRepeats() * 100 + model->getRepeatBurstMaxRepeats();
+        const int idx = ui->comboRepeatBurstCount->findData(encoded);
+        ui->comboRepeatBurstCount->setCurrentIndex(idx >= 0 ? idx : 0);
+    }
+
+    if (ui->checkAutoIgnoreCounters != nullptr)
+    {
+        const QSignalBlocker blocker(ui->checkAutoIgnoreCounters);
+        ui->checkAutoIgnoreCounters->setChecked(model->getAutoIgnoreCounters());
+    }
+}
+
+void MainWindow::saveBehaviorFilterSettings() const
+{
+    if (model == nullptr)
+        return;
+
+    QSettings settings;
+    settings.setValue("Filters/PayloadFilterText", model->getPayloadFilterText());
+    settings.setValue("Filters/PayloadFilterMode", int(model->getPayloadFilterMode()));
+    settings.setValue("Filters/PayloadFilterExclude",
+                      model->getPayloadFilterMode() == CANFrameModel::QueryFilterMode::Exclude);
+    settings.setValue("Filters/PayloadFilterActive", model->isPayloadFilterActive());
+    settings.setValue("Filters/CadenceShiftMode", int(model->getCadenceShiftMode()));
+    settings.setValue("Filters/CadenceShiftTolerance", model->getCadenceShiftTolerance());
+    settings.setValue("Filters/RepeatBurstMode", int(model->getRepeatBurstMode()));
+    settings.setValue("Filters/RepeatBurstMin", model->getRepeatBurstMinRepeats());
+    settings.setValue("Filters/RepeatBurstMax", model->getRepeatBurstMaxRepeats());
+    settings.setValue("Filters/AutoIgnoreCounters", model->getAutoIgnoreCounters());
+}
+
+void MainWindow::applyPayloadFilter()
+{
+    if (model == nullptr || ui == nullptr || ui->linePayloadFilter == nullptr)
+        return;
+
+    const QString text = ui->linePayloadFilter->text().trimmed();
+    const auto mode = (ui->comboPayloadFilterMode != nullptr)
+        ? static_cast<CANFrameModel::QueryFilterMode>(ui->comboPayloadFilterMode->currentData().toInt())
+        : CANFrameModel::QueryFilterMode::Include;
+
+    const int64_t savedTs = selectedFrameTimestamp();
+
+    if (text.isEmpty())
+    {
+        model->clearPayloadFilter();
+        validatePayloadFilterInput(QString());
+    }
+    else
+    {
+        QString parseError;
+        if (!model->setPayloadFilter(text, mode, &parseError))
+        {
+            ui->linePayloadFilter->setStyleSheet(
+                QStringLiteral("QLineEdit { border: 1px solid #d9534f; border-radius: 2px; }"));
+            ui->linePayloadFilter->setToolTip(tr("Syntax error: %1").arg(parseError));
+            return;
+        }
+        ui->linePayloadFilter->setStyleSheet(QString());
+        ui->linePayloadFilter->setToolTip(payloadFilterDefaultToolTip);
+    }
+
+    saveBehaviorFilterSettings();
+    scrollToNearestTimestamp(savedTs);
+    manageRowExpansion();
+}
+
+void MainWindow::clearPayloadFilter()
+{
+    if (ui != nullptr && ui->linePayloadFilter != nullptr)
+    {
+        const QSignalBlocker blocker(ui->linePayloadFilter);
+        ui->linePayloadFilter->clear();
+        validatePayloadFilterInput(QString());
+    }
+    if (ui != nullptr && ui->comboPayloadFilterMode != nullptr)
+    {
+        const QSignalBlocker blocker(ui->comboPayloadFilterMode);
+        ui->comboPayloadFilterMode->setCurrentIndex(0); // Include
+    }
+
+    const int64_t savedTs = selectedFrameTimestamp();
+
+    if (model != nullptr)
+    {
+        model->clearPayloadFilter();
+    }
+
+    saveBehaviorFilterSettings();
+    scrollToNearestTimestamp(savedTs);
+    manageRowExpansion();
+}
+
+void MainWindow::applyBehaviorDetectorSettings()
+{
+    if (model == nullptr || ui == nullptr)
+        return;
+
+    const auto cadenceMode = (ui->comboCadenceShiftMode != nullptr)
+        ? static_cast<CANFrameModel::BehaviorDetectorMode>(ui->comboCadenceShiftMode->currentData().toInt())
+        : CANFrameModel::BehaviorDetectorMode::Off;
+    const int cadenceTol = (ui->spinCadenceTolerance != nullptr)
+        ? ui->spinCadenceTolerance->value()
+        : 25;
+
+    const auto burstMode = (ui->comboRepeatBurstMode != nullptr)
+        ? static_cast<CANFrameModel::BehaviorDetectorMode>(ui->comboRepeatBurstMode->currentData().toInt())
+        : CANFrameModel::BehaviorDetectorMode::Off;
+    int burstMin = 3;
+    int burstMax = 3;
+    if (ui->comboRepeatBurstCount != nullptr)
+    {
+        const int encoded = ui->comboRepeatBurstCount->currentData().toInt();
+        if (encoded >= 101)
+        {
+            burstMin = encoded / 100;
+            burstMax = encoded % 100;
+        }
+    }
+
+    const bool autoIgnore = (ui->checkAutoIgnoreCounters != nullptr)
+        ? ui->checkAutoIgnoreCounters->isChecked()
+        : true;
+
+    const int64_t savedTs = selectedFrameTimestamp();
+
+    model->setBehaviorFilterConfig(model->getPayloadFilterText(),
+                                   model->getPayloadFilterMode(),
+                                   cadenceMode,
+                                   cadenceTol,
+                                   burstMode,
+                                   burstMin,
+                                   burstMax,
+                                   autoIgnore);
+
+    saveBehaviorFilterSettings();
+    scrollToNearestTimestamp(savedTs);
+    manageRowExpansion();
 }
 
 void MainWindow::filterFrameFilterList(const QString &text)

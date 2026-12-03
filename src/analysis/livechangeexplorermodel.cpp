@@ -2,6 +2,7 @@
 
 // SavvyLens headers
 #include "analysis/analysissession.h"
+#include "analysis/framebehavioranalyzer.h"
 #include "analysis/framecomparison.h"
 
 // Qt headers
@@ -233,6 +234,126 @@ namespace
             session.activityAgeMilliseconds(aggregate.key);
     }
 
+    bool tryParseSimpleCanIdList(const QString &trimmed, CanQuery::RuleSet *outRuleSet)
+    {
+        if (outRuleSet == nullptr || trimmed.isEmpty())
+        {
+            return false;
+        }
+
+        for (const QChar ch : trimmed)
+        {
+            const bool allowed =
+                ch.isSpace() ||
+                ch == QLatin1Char(',') ||
+                (ch >= QLatin1Char('0') && ch <= QLatin1Char('9')) ||
+                (ch >= QLatin1Char('a') && ch <= QLatin1Char('f')) ||
+                (ch >= QLatin1Char('A') && ch <= QLatin1Char('F')) ||
+                ch == QLatin1Char('x') ||
+                ch == QLatin1Char('X');
+            if (!allowed)
+            {
+                return false;
+            }
+        }
+
+        const QStringList terms = trimmed.split(
+            QRegularExpression(QStringLiteral("[,\\s]+")),
+            Qt::SkipEmptyParts);
+        if (terms.isEmpty())
+        {
+            return false;
+        }
+
+        CanQuery::RuleSet ruleSet;
+        ruleSet.rules.reserve(terms.size());
+
+        for (const QString &term : terms)
+        {
+            QString hex = term;
+            if (hex.startsWith(QLatin1String("0x"), Qt::CaseInsensitive))
+            {
+                hex = hex.mid(2);
+            }
+            if (hex.isEmpty() || hex.length() > 8)
+            {
+                return false;
+            }
+            for (const QChar ch : hex)
+            {
+                const bool isHexDigit =
+                    (ch >= QLatin1Char('0') && ch <= QLatin1Char('9')) ||
+                    (ch >= QLatin1Char('a') && ch <= QLatin1Char('f')) ||
+                    (ch >= QLatin1Char('A') && ch <= QLatin1Char('F'));
+                if (!isHexDigit)
+                {
+                    return false;
+                }
+            }
+
+            bool ok = false;
+            const quint64 value = hex.toULongLong(&ok, 16);
+            if (!ok || value > 0x1FFFFFFFu)
+            {
+                return false;
+            }
+
+            CanQuery::Rule rule;
+            rule.canId = static_cast<std::uint32_t>(value);
+            ruleSet.rules.append(rule);
+        }
+
+        *outRuleSet = std::move(ruleSet);
+        return true;
+    }
+
+    bool hasPositiveIncludeRule(const CanQuery::RuleSet &ruleSet) noexcept
+    {
+        if (ruleSet.isEmpty())
+        {
+            return false;
+        }
+
+        const bool invertAll = ruleSet.queryNegated;
+        for (const CanQuery::Rule &rule : ruleSet.rules)
+        {
+            if (!(rule.negated ^ invertAll))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    LiveChangeExplorerModel::BehaviorFilterMode clampBehaviorFilterMode(int mode) noexcept
+    {
+        switch (mode)
+        {
+        case LiveChangeExplorerModel::Highlight:
+            return LiveChangeExplorerModel::Highlight;
+        case LiveChangeExplorerModel::Filter:
+            return LiveChangeExplorerModel::Filter;
+        case LiveChangeExplorerModel::Off:
+        default:
+            return LiveChangeExplorerModel::Off;
+        }
+    }
+
+    LiveChangeExplorerModel::BehaviorFilterMode nextBehaviorFilterMode(
+        LiveChangeExplorerModel::BehaviorFilterMode mode) noexcept
+    {
+        switch (mode)
+        {
+        case LiveChangeExplorerModel::Off:
+            return LiveChangeExplorerModel::Highlight;
+        case LiveChangeExplorerModel::Highlight:
+            return LiveChangeExplorerModel::Filter;
+        case LiveChangeExplorerModel::Filter:
+        default:
+            return LiveChangeExplorerModel::Off;
+        }
+    }
+
 } // namespace
 
 LiveChangeExplorerModel::LiveChangeExplorerModel(
@@ -257,8 +378,131 @@ void LiveChangeExplorerModel::setFilterText(
 
     filterText_ = filterText;
 
-    emit filterTextChanged();
+    const QString trimmed = filterText_.trimmed();
+    bool newValid = true;
+    QString newError;
+    CanQuery::RuleSet newRuleSet;
 
+    if (!trimmed.isEmpty())
+    {
+        const CanQuery::ParseResult parsed = CanQuery::parseRules(trimmed);
+        if (parsed.ok)
+        {
+            newRuleSet = parsed.ruleSet;
+        }
+        else if (!tryParseSimpleCanIdList(trimmed, &newRuleSet))
+        {
+            newValid = false;
+            newError = parsed.error.message;
+        }
+    }
+
+    const bool validationChanged =
+        (filterValid_ != newValid) || (filterErrorText_ != newError);
+    filterValid_ = newValid;
+    filterErrorText_ = newError;
+
+    emit filterTextChanged();
+    if (validationChanged)
+    {
+        emit filterValidationChanged();
+    }
+
+    if (newValid)
+    {
+        parsedRuleSet_ = std::move(newRuleSet);
+        refresh();
+    }
+}
+
+bool LiveChangeExplorerModel::filterValid() const
+{
+    return filterValid_;
+}
+
+QString LiveChangeExplorerModel::filterErrorText() const
+{
+    return filterErrorText_;
+}
+
+LiveChangeExplorerModel::BehaviorFilterMode LiveChangeExplorerModel::cadenceFilterMode() const
+{
+    return cadenceFilterMode_;
+}
+
+void LiveChangeExplorerModel::setCadenceFilterMode(BehaviorFilterMode mode)
+{
+    if (cadenceFilterMode_ == mode)
+    {
+        return;
+    }
+
+    cadenceFilterMode_ = mode;
+    emit cadenceFilterModeChanged();
+    refresh();
+}
+
+int LiveChangeExplorerModel::cadenceFilterModeInt() const
+{
+    return static_cast<int>(cadenceFilterMode_);
+}
+
+void LiveChangeExplorerModel::setCadenceFilterModeInt(int mode)
+{
+    setCadenceFilterMode(clampBehaviorFilterMode(mode));
+}
+
+void LiveChangeExplorerModel::cycleCadenceFilterMode()
+{
+    setCadenceFilterMode(nextBehaviorFilterMode(cadenceFilterMode_));
+}
+
+LiveChangeExplorerModel::BehaviorFilterMode LiveChangeExplorerModel::burstFilterMode() const
+{
+    return burstFilterMode_;
+}
+
+void LiveChangeExplorerModel::setBurstFilterMode(BehaviorFilterMode mode)
+{
+    if (burstFilterMode_ == mode)
+    {
+        return;
+    }
+
+    burstFilterMode_ = mode;
+    emit burstFilterModeChanged();
+    refresh();
+}
+
+int LiveChangeExplorerModel::burstFilterModeInt() const
+{
+    return static_cast<int>(burstFilterMode_);
+}
+
+void LiveChangeExplorerModel::setBurstFilterModeInt(int mode)
+{
+    setBurstFilterMode(clampBehaviorFilterMode(mode));
+}
+
+void LiveChangeExplorerModel::cycleBurstFilterMode()
+{
+    setBurstFilterMode(nextBehaviorFilterMode(burstFilterMode_));
+}
+
+bool LiveChangeExplorerModel::autoIgnoreCounters() const
+{
+    return autoIgnoreCounters_;
+}
+
+void LiveChangeExplorerModel::setAutoIgnoreCounters(bool enabled)
+{
+    if (autoIgnoreCounters_ == enabled)
+    {
+        return;
+    }
+
+    autoIgnoreCounters_ = enabled;
+    emit autoIgnoreCountersChanged();
     refresh();
 }
 
@@ -492,6 +736,12 @@ QVariant LiveChangeExplorerModel::data(
     case ChangedBytesTextRole:
         return changedBytesText(row);
 
+    case HasCadenceShiftRole:
+        return row.hasCadenceShift;
+
+    case HasRepeatBurstRole:
+        return row.hasRepeatBurst;
+
     default:
         return QVariant();
     }
@@ -575,6 +825,8 @@ QHash<int, QByteArray> LiveChangeExplorerModel::roleNames() const
     roles.insert(PreviousPayloadLengthRole, "previousPayloadLength");
     roles.insert(LatestPayloadLengthRole, "latestPayloadLength");
     roles.insert(ChangedBytesTextRole, "changedBytesText");
+    roles.insert(HasCadenceShiftRole, "hasCadenceShift");
+    roles.insert(HasRepeatBurstRole, "hasRepeatBurst");
 
     return roles;
 }
@@ -588,32 +840,13 @@ void LiveChangeExplorerModel::refresh()
 
     refreshedRows.reserve(keys.size());
 
-    const QStringList filterTerms = filterText_.split(
-        QRegularExpression(QStringLiteral("[,\\s]+")),
-        Qt::SkipEmptyParts);
+    const bool hasQueryRules = !parsedRuleSet_.isEmpty();
+    const bool requireRuleMatch = hasPositiveIncludeRule(parsedRuleSet_);
+    const bool cadenceFilterActive = (cadenceFilterMode_ == Filter);
+    const bool burstFilterActive = (burstFilterMode_ == Filter);
 
     for (const FrameAggregateKey &key : keys)
     {
-        const QString displayCanId = canIdText(key.frameId);
-
-        bool matchesFilter = filterTerms.isEmpty();
-
-        for (const QString &filterTerm : filterTerms)
-        {
-            if (displayCanId.contains(
-                    filterTerm,
-                    Qt::CaseInsensitive))
-            {
-                matchesFilter = true;
-                break;
-            }
-        }
-
-        if (!matchesFilter)
-        {
-            continue;
-        }
-
         const FrameAggregate *aggregate =
             session_.findAggregate(key);
 
@@ -622,11 +855,47 @@ void LiveChangeExplorerModel::refresh()
             continue;
         }
 
+        const FrameBehavior::FrameAnnotation behaviorAnn =
+            session_.evaluateLatestBehavior(
+                key,
+                autoIgnoreCounters_,
+                parsedRuleSet_,
+                FrameBehavior::RuleMode::Include);
+
+        if (hasQueryRules)
+        {
+            if (behaviorAnn.hasFlag(FrameBehavior::AnnotationFlag::ExcludedByRule))
+            {
+                continue;
+            }
+            if (requireRuleMatch &&
+                !behaviorAnn.hasFlag(FrameBehavior::AnnotationFlag::RuleMatched))
+            {
+                continue;
+            }
+        }
+
+        const bool rawCadenceShift = session_.hasCadenceShift(key);
+        const bool rawRepeatBurst = session_.hasRepeatBurst(key, autoIgnoreCounters_);
+
+        if (cadenceFilterActive || burstFilterActive)
+        {
+            const bool matchedDetector =
+                (cadenceFilterActive && rawCadenceShift) ||
+                (burstFilterActive && rawRepeatBurst);
+            if (!matchedDetector)
+            {
+                continue;
+            }
+        }
+
         Row row;
         row.key = aggregate->key;
         row.occurrenceCount = aggregate->occurrenceCount;
         row.latestPayload = aggregate->lastIngested.payload;
         row.latestPayloadLength = row.latestPayload.size();
+        row.hasCadenceShift = (cadenceFilterMode_ != Off) && rawCadenceShift;
+        row.hasRepeatBurst = (burstFilterMode_ != Off) && rawRepeatBurst;
 
         populateActivity(&row, *aggregate, session_);
 
@@ -645,6 +914,19 @@ void LiveChangeExplorerModel::refresh()
                 comparison.payloadDiff.previousLength;
             row.latestPayloadLength =
                 comparison.payloadDiff.currentLength;
+
+            const int maskLimit = std::min(64, row.changedByteMask.size());
+            for (int byteIndex = 0; byteIndex < maskLimit; ++byteIndex)
+            {
+                if ((behaviorAnn.effectiveChangedByteMask & (1ULL << byteIndex)) == 0ULL)
+                {
+                    row.changedByteMask[byteIndex] = 0;
+                    if (byteIndex < row.changedBitMask.size())
+                    {
+                        row.changedBitMask[byteIndex] = 0;
+                    }
+                }
+            }
         }
 
         refreshedRows.append(row);
@@ -705,7 +987,11 @@ void LiveChangeExplorerModel::refresh()
             currentRow.previousPayloadLength !=
                 refreshedRow.previousPayloadLength ||
             currentRow.latestPayloadLength !=
-                refreshedRow.latestPayloadLength;
+                refreshedRow.latestPayloadLength ||
+            currentRow.hasCadenceShift !=
+                refreshedRow.hasCadenceShift ||
+            currentRow.hasRepeatBurst !=
+                refreshedRow.hasRepeatBurst;
 
         if (!rowChanged)
         {

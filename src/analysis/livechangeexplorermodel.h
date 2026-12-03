@@ -3,6 +3,7 @@
 
 // SavvyLens headers
 #include "frameaggregatestore.h"
+#include "query/canqueryrule.h"
 #include "selectioncontext.h"
 
 // Qt headers
@@ -27,7 +28,43 @@ class LiveChangeExplorerModel final : public QAbstractTableModel
         WRITE setFilterText
         NOTIFY filterTextChanged)
 
+    Q_PROPERTY(
+        bool filterValid
+        READ filterValid
+        NOTIFY filterValidationChanged)
+
+    Q_PROPERTY(
+        QString filterErrorText
+        READ filterErrorText
+        NOTIFY filterValidationChanged)
+
+    Q_PROPERTY(
+        int cadenceFilterMode
+        READ cadenceFilterModeInt
+        WRITE setCadenceFilterModeInt
+        NOTIFY cadenceFilterModeChanged)
+
+    Q_PROPERTY(
+        int burstFilterMode
+        READ burstFilterModeInt
+        WRITE setBurstFilterModeInt
+        NOTIFY burstFilterModeChanged)
+
+    Q_PROPERTY(
+        bool autoIgnoreCounters
+        READ autoIgnoreCounters
+        WRITE setAutoIgnoreCounters
+        NOTIFY autoIgnoreCountersChanged)
+
 public:
+    enum BehaviorFilterMode
+    {
+        Off = 0,
+        Highlight = 1,
+        Filter = 2
+    };
+    Q_ENUM(BehaviorFilterMode)
+
     enum Column
     {
         BusColumn = 0,
@@ -69,7 +106,9 @@ public:
         PayloadLengthChangedRole,
         PreviousPayloadLengthRole,
         LatestPayloadLengthRole,
-        ChangedBytesTextRole
+        ChangedBytesTextRole,
+        HasCadenceShiftRole,
+        HasRepeatBurstRole
     };
     Q_ENUM(Role)
 
@@ -92,6 +131,9 @@ public:
         bool payloadLengthChanged = false;
         int previousPayloadLength = 0;
         int latestPayloadLength = 0;
+
+        bool hasCadenceShift = false;
+        bool hasRepeatBurst = false;
     };
 
     explicit LiveChangeExplorerModel(
@@ -129,8 +171,30 @@ public:
     QString filterText() const;
     void setFilterText(const QString &filterText);
 
+    bool filterValid() const;
+    QString filterErrorText() const;
+
+    BehaviorFilterMode cadenceFilterMode() const;
+    void setCadenceFilterMode(BehaviorFilterMode mode);
+    int cadenceFilterModeInt() const;
+    void setCadenceFilterModeInt(int mode);
+    Q_INVOKABLE void cycleCadenceFilterMode();
+
+    BehaviorFilterMode burstFilterMode() const;
+    void setBurstFilterMode(BehaviorFilterMode mode);
+    int burstFilterModeInt() const;
+    void setBurstFilterModeInt(int mode);
+    Q_INVOKABLE void cycleBurstFilterMode();
+
+    bool autoIgnoreCounters() const;
+    void setAutoIgnoreCounters(bool enabled);
+
 signals:
     void filterTextChanged();
+    void filterValidationChanged();
+    void cadenceFilterModeChanged();
+    void burstFilterModeChanged();
+    void autoIgnoreCountersChanged();
 
 public slots:
     void refresh();
@@ -139,6 +203,14 @@ public slots:
 
 private:
     QString filterText_;
+    bool filterValid_ = true;
+    QString filterErrorText_;
+    CanQuery::RuleSet parsedRuleSet_;
+
+    BehaviorFilterMode cadenceFilterMode_ = Off;
+    BehaviorFilterMode burstFilterMode_ = Off;
+    bool autoIgnoreCounters_ = true;
+
     const AnalysisSession &session_;
     QVector<Row> rows_;
 };

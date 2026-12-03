@@ -26,7 +26,7 @@ void FrameByteDataDelegate::paint(QPainter *painter,
     const QString text = index.data(Qt::DisplayRole).toString();
     const QByteArray changedMask = index.data(CANFrameModel::ChangedBytesRole).toByteArray();
 
-    if (text.isEmpty() || changedMask.isEmpty())
+    if (text.isEmpty() || changedMask.isEmpty() || !changedMask.contains('\x01'))
     {
         QStyledItemDelegate::paint(painter, option, index);
         return;
@@ -48,9 +48,10 @@ void FrameByteDataDelegate::paint(QPainter *painter,
     const QFontMetrics fm(opt.font);
     const int lineHeight = fm.height();
 
-    QColor normalColor = opt.palette.color(QPalette::Text);
+    const bool isSelected = (opt.state & QStyle::State_Selected) != 0;
+    QColor normalColor = opt.palette.color(isSelected ? QPalette::HighlightedText : QPalette::Text);
     QColor changedBg = opt.palette.color(QPalette::Highlight);
-    changedBg.setAlpha(55);
+    changedBg.setAlpha(isSelected ? 95 : 65);
 
     int y = textRect.top() + fm.ascent();
 

@@ -27,6 +27,8 @@ void AnalysisSession::ingest(const CANFrame &frame)
 
     frameHistory.ingest(frame);
 
+    behaviorTrackers[key].ingest(frame);
+
     stateExplorerFrames_.append(frame);
 
     while (static_cast<std::size_t>(stateExplorerFrames_.size())
@@ -43,6 +45,7 @@ void AnalysisSession::clear() noexcept
     aggregateStore.clear();
     frameHistory.clear();
     markerStore.clear();
+    behaviorTrackers.clear();
     stateExplorerFrames_.clear();
     lastActivityMilliseconds.clear();
 
@@ -104,6 +107,66 @@ bool AnalysisSession::compareLatest(
         *current);
 
     return true;
+}
+
+std::uint64_t AnalysisSession::autoCounterByteMask(
+    const FrameAggregateKey &key) const noexcept
+{
+    const auto iterator = behaviorTrackers.constFind(key);
+    return (iterator != behaviorTrackers.constEnd())
+               ? iterator.value().autoCounterMask()
+               : 0ULL;
+}
+
+bool AnalysisSession::hasCadenceShift(
+    const FrameAggregateKey &key) const noexcept
+{
+    const auto iterator = behaviorTrackers.constFind(key);
+    return (iterator != behaviorTrackers.constEnd())
+               ? iterator.value().hasCadenceShift()
+               : false;
+}
+
+bool AnalysisSession::hasRepeatBurst(
+    const FrameAggregateKey &key,
+    bool autoIgnoreCounters) const noexcept
+{
+    const auto iterator = behaviorTrackers.constFind(key);
+    return (iterator != behaviorTrackers.constEnd())
+               ? iterator.value().hasRepeatBurst(autoIgnoreCounters)
+               : false;
+}
+
+FrameBehavior::FrameAnnotation AnalysisSession::evaluateLatestBehavior(
+    const FrameAggregateKey &key,
+    bool autoIgnoreCounters,
+    const CanQuery::RuleSet &ruleSet,
+    FrameBehavior::RuleMode ruleMode) const noexcept
+{
+    const FrameAggregate *aggregate = aggregateStore.find(key);
+    if (aggregate == nullptr)
+    {
+        return FrameBehavior::FrameAnnotation{};
+    }
+
+    const FrameHistorySnapshot *latest = frameHistory.latest(key);
+    const FrameHistorySnapshot *previous = frameHistory.previous(key);
+
+    const QByteArray &currPayload =
+        (latest != nullptr) ? latest->payload : aggregate->lastIngested.payload;
+    const QByteArray *prevPayload =
+        (previous != nullptr) ? &previous->payload : nullptr;
+
+    const std::uint64_t ignoredMask =
+        autoIgnoreCounters ? autoCounterByteMask(key) : 0ULL;
+
+    return FrameBehavior::FrameBehaviorAnalyzer::evaluateTransition(
+        key.frameId,
+        currPayload,
+        prevPayload,
+        ignoredMask,
+        ruleSet,
+        ruleMode);
 }
 
 bool AnalysisSession::stateExplorerSnapshot(

@@ -15,8 +15,13 @@ Lexer::Lexer(const QString &input)
 
 void Lexer::skipWhitespace() noexcept
 {
-    while (cursor_ < input_.length() && input_.at(cursor_).isSpace()) {
-        ++cursor_;
+    while (cursor_ < input_.length()) {
+        const QChar ch = input_.at(cursor_);
+        if (ch == ' ' || ch == '\t' || ch == '\v' || ch == '\f') {
+            ++cursor_;
+        } else {
+            break;
+        }
     }
 }
 
@@ -32,6 +37,19 @@ Token Lexer::nextToken()
     }
 
     const QChar ch = input_.at(cursor_);
+
+    if (ch == '\r' || ch == '\n') {
+        const int startPos = cursor_;
+        ++cursor_;
+        if (ch == '\r' && cursor_ < input_.length() && input_.at(cursor_) == '\n') {
+            ++cursor_;
+        }
+        Token tok;
+        tok.type = TokenType::Newline;
+        tok.position = startPos;
+        tok.text = input_.mid(startPos, cursor_ - startPos);
+        return tok;
+    }
 
     if (ch.isDigit()) {
         return lexNumberOrHex();
@@ -75,9 +93,20 @@ Token Lexer::lexNumberOrHex()
                std::isxdigit(static_cast<unsigned char>(input_.at(cursor_).toLatin1()))) {
             ++cursor_;
         }
-        if (cursor_ == hexStart) {
+        const bool hasTrailingIdent =
+            cursor_ < input_.length() &&
+            (input_.at(cursor_).isLetterOrNumber() || input_.at(cursor_) == '_');
+        if (cursor_ == hexStart || hasTrailingIdent) {
+            while (cursor_ < input_.length() &&
+                   (input_.at(cursor_).isLetterOrNumber() || input_.at(cursor_) == '_')) {
+                ++cursor_;
+            }
+            tok.text = input_.mid(startPos, cursor_ - startPos);
             hasError_ = true;
-            errorMessage_ = QStringLiteral("Malformed hex number at position %1").arg(startPos);
+            errorPosition_ = startPos;
+            errorMessage_ = QStringLiteral("Malformed hex number '%1' at position %2")
+                                .arg(tok.text)
+                                .arg(startPos);
             tok.type = TokenType::Unknown;
             return tok;
         }
@@ -87,6 +116,7 @@ Token Lexer::lexNumberOrHex()
         tok.type = ok ? TokenType::Number : TokenType::Unknown;
         if (!ok) {
             hasError_ = true;
+            errorPosition_ = startPos;
             errorMessage_ = QStringLiteral("Hex number overflow at position %1").arg(startPos);
         }
         return tok;
@@ -95,12 +125,23 @@ Token Lexer::lexNumberOrHex()
     while (cursor_ < input_.length() && input_.at(cursor_).isDigit()) {
         ++cursor_;
     }
+    if (cursor_ < input_.length() &&
+        (input_.at(cursor_).isLetter() || input_.at(cursor_) == '_')) {
+        while (cursor_ < input_.length() &&
+               (input_.at(cursor_).isLetterOrNumber() || input_.at(cursor_) == '_')) {
+            ++cursor_;
+        }
+        tok.text = input_.mid(startPos, cursor_ - startPos);
+        tok.type = TokenType::Identifier;
+        return tok;
+    }
     tok.text = input_.mid(startPos, cursor_ - startPos);
     bool ok = false;
     tok.numericValue = tok.text.toULongLong(&ok, 10);
     tok.type = ok ? TokenType::Number : TokenType::Unknown;
     if (!ok) {
         hasError_ = true;
+        errorPosition_ = startPos;
         errorMessage_ = QStringLiteral("Number overflow at position %1").arg(startPos);
     }
     return tok;
@@ -136,6 +177,7 @@ Token Lexer::lexStringLiteral()
 
     if (cursor_ >= input_.length()) {
         hasError_ = true;
+        errorPosition_ = startPos;
         errorMessage_ = QStringLiteral("Unterminated string literal at position %1").arg(startPos);
         tok.type = TokenType::Unknown;
         return tok;
@@ -168,6 +210,22 @@ Token Lexer::lexOperatorOrSymbol()
         tok.type = TokenType::RightBracket;
         tok.text = QStringLiteral("]");
         break;
+    case '(':
+        tok.type = TokenType::LeftParen;
+        tok.text = QStringLiteral("(");
+        break;
+    case ')':
+        tok.type = TokenType::RightParen;
+        tok.text = QStringLiteral(")");
+        break;
+    case ',':
+        tok.type = TokenType::Comma;
+        tok.text = QStringLiteral(",");
+        break;
+    case ';':
+        tok.type = TokenType::Semicolon;
+        tok.text = QStringLiteral(";");
+        break;
     case '.':
         if (cursor_ < input_.length() && input_.at(cursor_) == '.') {
             ++cursor_;
@@ -175,6 +233,7 @@ Token Lexer::lexOperatorOrSymbol()
             tok.text = QStringLiteral("..");
         } else {
             hasError_ = true;
+            errorPosition_ = startPos;
             errorMessage_ = QStringLiteral("Unexpected character '.' at position %1").arg(startPos);
             tok.type = TokenType::Unknown;
         }
@@ -186,6 +245,7 @@ Token Lexer::lexOperatorOrSymbol()
             tok.text = QStringLiteral("==");
         } else {
             hasError_ = true;
+            errorPosition_ = startPos;
             errorMessage_ = QStringLiteral("Unexpected single '=' at position %1").arg(startPos);
             tok.type = TokenType::Unknown;
         }
@@ -196,11 +256,58 @@ Token Lexer::lexOperatorOrSymbol()
             tok.type = TokenType::NotEquals;
             tok.text = QStringLiteral("!=");
         } else {
+            tok.type = TokenType::Bang;
+            tok.text = QStringLiteral("!");
+        }
+        break;
+    case '-':
+        if (cursor_ < input_.length() && input_.at(cursor_) == '>') {
+            ++cursor_;
+            tok.type = TokenType::Arrow;
+            tok.text = QStringLiteral("->");
+        } else {
+            tok.type = TokenType::Minus;
+            tok.text = QStringLiteral("-");
+        }
+        break;
+    case '*': {
+        while (cursor_ < input_.length() && input_.at(cursor_) == '*') {
+            ++cursor_;
+        }
+        tok.text = input_.mid(startPos, cursor_ - startPos);
+        if (tok.text.length() == 1) {
+            tok.type = TokenType::Star;
+        } else if (tok.text.length() == 2) {
+            tok.type = TokenType::StarStar;
+        } else {
             hasError_ = true;
-            errorMessage_ = QStringLiteral("Unexpected '!' without '=' at position %1").arg(startPos);
+            errorPosition_ = startPos;
+            errorMessage_ = QStringLiteral("Invalid wildcard '%1' at position %2")
+                                .arg(tok.text)
+                                .arg(startPos);
             tok.type = TokenType::Unknown;
         }
         break;
+    }
+    case '?': {
+        while (cursor_ < input_.length() && input_.at(cursor_) == '?') {
+            ++cursor_;
+        }
+        tok.text = input_.mid(startPos, cursor_ - startPos);
+        if (tok.text.length() == 1) {
+            tok.type = TokenType::Question;
+        } else if (tok.text.length() == 2) {
+            tok.type = TokenType::QuestionQuestion;
+        } else {
+            hasError_ = true;
+            errorPosition_ = startPos;
+            errorMessage_ = QStringLiteral("Invalid wildcard '%1' at position %2")
+                                .arg(tok.text)
+                                .arg(startPos);
+            tok.type = TokenType::Unknown;
+        }
+        break;
+    }
     case '<':
         if (cursor_ < input_.length() && input_.at(cursor_) == '=') {
             ++cursor_;
@@ -223,6 +330,7 @@ Token Lexer::lexOperatorOrSymbol()
         break;
     default:
         hasError_ = true;
+        errorPosition_ = startPos;
         errorMessage_ = QStringLiteral("Unexpected character '%1' at position %2").arg(ch).arg(startPos);
         tok.type = TokenType::Unknown;
         break;

@@ -33,7 +33,7 @@ Rectangle {
         76,
         88,
         110,
-        88,
+        104,
         98,
         320,
         230
@@ -476,7 +476,7 @@ Rectangle {
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.bottom: parent.bottom
-            anchors.bottomMargin: 44
+            anchors.bottomMargin: selectionActions.height
 
             clip: true
             boundsBehavior: Flickable.StopAtBounds
@@ -509,6 +509,14 @@ Rectangle {
                     && typeof changedBytesText !== "undefined"
                     && changedBytesText !== "None"
                     && !lengthChanged
+                property bool showCadenceBadge:
+                    column === 6
+                    && typeof hasCadenceShift !== "undefined"
+                    && hasCadenceShift === true
+                property bool showBurstBadge:
+                    column === 9
+                    && typeof hasRepeatBurst !== "undefined"
+                    && hasRepeatBurst === true
 
                 color: {
                     if (isSelected)
@@ -721,7 +729,14 @@ Rectangle {
                     Text {
                         id: cellLabel
 
-                        width: parent.width - changeIndicatorSlot.width
+                        readonly property int badgeReserve:
+                            (showCadenceBadge ? (cadenceBadge.width + 6) : 0)
+                            + (showBurstBadge ? (burstBadge.width + 6) : 0)
+
+                        width: Math.max(0,
+                                        parent.width
+                                        - (changeIndicatorSlot.visible ? (changeIndicatorSlot.width + parent.spacing) : 0)
+                                        - badgeReserve)
                         height: parent.height
 
                         visible: column !== 8
@@ -782,6 +797,52 @@ Rectangle {
                         font.family: "Consolas"
                         font.pixelSize: 12
                     }
+
+                    Rectangle {
+                        id: cadenceBadge
+
+                        visible: showCadenceBadge
+                        anchors.verticalCenter: parent.verticalCenter
+
+                        width: cadenceBadgeText.implicitWidth + 10
+                        height: 18
+                        radius: 3
+                        color: Theme.infoSubtle
+                        border.color: Theme.infoBorder
+                        border.width: 1
+
+                        Text {
+                            id: cadenceBadgeText
+                            anchors.centerIn: parent
+                            text: "Δt"
+                            color: Theme.info
+                            font.bold: true
+                            font.pixelSize: 10
+                        }
+                    }
+
+                    Rectangle {
+                        id: burstBadge
+
+                        visible: showBurstBadge
+                        anchors.verticalCenter: parent.verticalCenter
+
+                        width: burstBadgeText.implicitWidth + 10
+                        height: 18
+                        radius: 3
+                        color: Theme.warningSubtle
+                        border.color: Theme.warningBorder
+                        border.width: 1
+
+                        Text {
+                            id: burstBadgeText
+                            anchors.centerIn: parent
+                            text: "3×"
+                            color: Theme.warning
+                            font.bold: true
+                            font.pixelSize: 10
+                        }
+                    }
                 }
 
                 MouseArea {
@@ -825,19 +886,26 @@ Rectangle {
             anchors.right: parent.right
             anchors.bottom: parent.bottom
 
-            height: 44
+            height: 76
             color: Theme.surfaceRaised
             border.color: Theme.border
             border.width: 1
 
-            Row {
-                anchors.left: parent.left
+            Column {
+                anchors.fill: parent
                 anchors.leftMargin: 10
-                anchors.verticalCenter: parent.verticalCenter
-                spacing: 8
+                anchors.rightMargin: 10
+                anchors.topMargin: 6
+                anchors.bottomMargin: 6
+                spacing: 6
+
+                Row {
+                    height: 28
+                    spacing: 8
 
                     Text {
-                        text: "Search IDs:"
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: "Filter / Query:"
                         color: Theme.textMuted
                         font.pixelSize: 11
                     }
@@ -845,27 +913,39 @@ Rectangle {
                     TextField {
                         id: filterIdsField
 
-                        width: 190
+                        width: 250
                         height: 28
+
+                        readonly property string errorText:
+                            (liveChangeExplorerModel !== null
+                             && liveChangeExplorerModel.filterErrorText)
+                            ? liveChangeExplorerModel.filterErrorText
+                            : ""
+                        readonly property bool hasError: errorText.length > 0
 
                         text: liveChangeExplorerModel !== null
                               ? liveChangeExplorerModel.filterText
                               : ""
-                        placeholderText: "e.g. 123, 7E0 0x646"
+                        placeholderText: "e.g. 123, !0x448 D4:40->00, *->FF"
                         placeholderTextColor: Theme.textFaint
                         color: Theme.textPrimary
                         selectByMouse: true
 
-                        ToolTip.visible: hovered
-                        ToolTip.text:
-                            "Comma- or space-separated CAN ID text; matches any term"
+                        ToolTip.visible: hovered || (activeFocus && hasError)
+                        ToolTip.text: hasError
+                                      ? ("Syntax error: " + errorText)
+                                      : "CAN IDs or CanQuery (e.g. 123, !0x448 D4:40->00, *->FF)"
 
                         background: Rectangle {
-                            radius: 3
-                            color: Theme.surfaceInset
-                            border.color: filterIdsField.activeFocus
-                                          ? Theme.accent
-                                          : Theme.border
+                            radius: Theme.radiusSmall
+                            color: filterIdsField.hasError
+                                   ? Theme.warningSubtle
+                                   : Theme.surfaceInset
+                            border.color: filterIdsField.hasError
+                                          ? Theme.warning
+                                          : (filterIdsField.activeFocus
+                                             ? Theme.accent
+                                             : Theme.border)
                             border.width: 1
                         }
 
@@ -877,21 +957,216 @@ Rectangle {
                         }
                     }
 
-                Rectangle {
-                    width: 1
-                    height: 18
-                    color: Theme.border
+                    Rectangle {
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 1
+                        height: 18
+                        color: Theme.border
+                    }
+
+                    Rectangle {
+                        id: cadencePill
+
+                        readonly property int mode:
+                            liveChangeExplorerModel !== null
+                            ? liveChangeExplorerModel.cadenceFilterMode
+                            : 0
+
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: cadencePillText.implicitWidth + 18
+                        height: 24
+                        radius: Theme.radiusPill
+
+                        color: mode === 2
+                               ? Theme.warningSubtle
+                               : mode === 1
+                                 ? Theme.infoSubtle
+                                 : (cadencePillMouse.containsMouse
+                                    ? Theme.surfaceOverlay
+                                    : Theme.surfaceInset)
+                        border.color: mode === 2
+                                      ? Theme.warning
+                                      : mode === 1
+                                        ? Theme.info
+                                        : (cadencePillMouse.containsMouse
+                                           ? Theme.borderStrong
+                                           : Theme.border)
+                        border.width: 1
+
+                        Text {
+                            id: cadencePillText
+                            anchors.centerIn: parent
+                            text: cadencePill.mode === 2
+                                  ? "Δt Cadence · Filter"
+                                  : cadencePill.mode === 1
+                                    ? "Δt Cadence · Highlight"
+                                    : "Δt Cadence"
+                            color: cadencePill.mode === 2
+                                   ? Theme.warning
+                                   : cadencePill.mode === 1
+                                     ? Theme.info
+                                     : Theme.textMuted
+                            font.bold: cadencePill.mode !== 0
+                            font.pixelSize: 11
+                        }
+
+                        ToolTip.visible: cadencePillMouse.containsMouse
+                        ToolTip.text: "Steady-state cadence shift detector (click to cycle Off → Highlight → Filter)"
+
+                        MouseArea {
+                            id: cadencePillMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: {
+                                if (liveChangeExplorerModel !== null)
+                                    liveChangeExplorerModel.cycleCadenceFilterMode()
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        id: burstPill
+
+                        readonly property int mode:
+                            liveChangeExplorerModel !== null
+                            ? liveChangeExplorerModel.burstFilterMode
+                            : 0
+
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: burstPillText.implicitWidth + 18
+                        height: 24
+                        radius: Theme.radiusPill
+
+                        color: mode === 2
+                               ? Theme.warningSubtle
+                               : mode === 1
+                                 ? Theme.infoSubtle
+                                 : (burstPillMouse.containsMouse
+                                    ? Theme.surfaceOverlay
+                                    : Theme.surfaceInset)
+                        border.color: mode === 2
+                                      ? Theme.warning
+                                      : mode === 1
+                                        ? Theme.info
+                                        : (burstPillMouse.containsMouse
+                                           ? Theme.borderStrong
+                                           : Theme.border)
+                        border.width: 1
+
+                        Text {
+                            id: burstPillText
+                            anchors.centerIn: parent
+                            text: burstPill.mode === 2
+                                  ? "3× Burst · Filter"
+                                  : burstPill.mode === 1
+                                    ? "3× Burst · Highlight"
+                                    : "3× Burst"
+                            color: burstPill.mode === 2
+                                   ? Theme.warning
+                                   : burstPill.mode === 1
+                                     ? Theme.info
+                                     : Theme.textMuted
+                            font.bold: burstPill.mode !== 0
+                            font.pixelSize: 11
+                        }
+
+                        ToolTip.visible: burstPillMouse.containsMouse
+                        ToolTip.text: "Repeat-burst detector: Change → 3× repeat → Change (click to cycle Off → Highlight → Filter)"
+
+                        MouseArea {
+                            id: burstPillMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: {
+                                if (liveChangeExplorerModel !== null)
+                                    liveChangeExplorerModel.cycleBurstFilterMode()
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        id: autoIgnorePill
+
+                        readonly property bool active:
+                            liveChangeExplorerModel !== null
+                            ? liveChangeExplorerModel.autoIgnoreCounters
+                            : true
+
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: autoIgnorePillRow.implicitWidth + 16
+                        height: 24
+                        radius: Theme.radiusPill
+
+                        color: active
+                               ? Theme.accentSubtle
+                               : (autoIgnorePillMouse.containsMouse
+                                  ? Theme.surfaceOverlay
+                                  : Theme.surfaceInset)
+                        border.color: active
+                                      ? Theme.accent
+                                      : (autoIgnorePillMouse.containsMouse
+                                         ? Theme.borderStrong
+                                         : Theme.border)
+                        border.width: 1
+
+                        Row {
+                            id: autoIgnorePillRow
+                            anchors.centerIn: parent
+                            spacing: 5
+
+                            Rectangle {
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: 6
+                                height: 6
+                                radius: 3
+                                color: autoIgnorePill.active
+                                       ? Theme.accent
+                                       : Theme.textFaint
+                            }
+
+                            Text {
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: "Ignore CRC/Cnt"
+                                color: autoIgnorePill.active
+                                       ? Theme.accent
+                                       : Theme.textMuted
+                                font.bold: autoIgnorePill.active
+                                font.pixelSize: 11
+                            }
+                        }
+
+                        ToolTip.visible: autoIgnorePillMouse.containsMouse
+                        ToolTip.text: "Auto-ignore high-churn rolling counters and CRCs in Changed Bytes and wildcard transitions"
+
+                        MouseArea {
+                            id: autoIgnorePillMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: {
+                                if (liveChangeExplorerModel !== null)
+                                    liveChangeExplorerModel.autoIgnoreCounters = !liveChangeExplorerModel.autoIgnoreCounters
+                            }
+                        }
+                    }
                 }
 
-                Text {
-                    text: root.selectedRow >= 0
-                          ? "Selected row " + (root.selectedRow + 1)
-                          : "Select a frame to inspect"
-                    color: root.selectedRow >= 0
-                           ? Theme.textMuted
-                           : Theme.textFaint
-                    font.pixelSize: 11
-                }
+                Row {
+                    height: 28
+                    spacing: 8
+
+                    Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: root.selectedRow >= 0
+                              ? "Selected row " + (root.selectedRow + 1)
+                              : "Select a frame to inspect"
+                        color: root.selectedRow >= 0
+                               ? Theme.textMuted
+                               : Theme.textFaint
+                        font.pixelSize: 11
+                    }
 
                 Button {
                     id: openFrameInfoButton
@@ -1060,6 +1335,7 @@ Rectangle {
                         liveChangeExplorerHost.openAnalysisMarkers()
                     }
                 }
+                }
             }
         }
 
@@ -1067,8 +1343,11 @@ Rectangle {
             anchors.centerIn: tableView
             visible: tableView.rows === 0
 
-            text: filterIdsField.text.trim().length > 0
-                  ? "No CAN IDs match this search"
+            text: (filterIdsField.text.trim().length > 0
+                   || (liveChangeExplorerModel !== null
+                       && (liveChangeExplorerModel.cadenceFilterMode === 2
+                           || liveChangeExplorerModel.burstFilterMode === 2)))
+                  ? "No CAN aggregates match this filter"
                   : "Waiting for live CAN traffic"
             color: Theme.textMuted
             font.pixelSize: 16

@@ -4,9 +4,11 @@
 // SavvyLens headers
 #include "analysis/analysismarkerstore.h"
 #include "analysis/frameaggregatestore.h"
+#include "analysis/framebehavioranalyzer.h"
 #include "analysis/framecomparison.h"
 #include "analysis/framehistory.h"
 #include "analysis/selectioncontext.h"
+#include "query/canqueryrule.h"
 
 // Qt headers
 #include <QElapsedTimer>
@@ -46,6 +48,22 @@ public:
         const FrameAggregateKey &key,
         FrameComparison *comparison) const;
 
+    std::uint64_t autoCounterByteMask(
+        const FrameAggregateKey &key) const noexcept;
+
+    bool hasCadenceShift(
+        const FrameAggregateKey &key) const noexcept;
+
+    bool hasRepeatBurst(
+        const FrameAggregateKey &key,
+        bool autoIgnoreCounters = true) const noexcept;
+
+    FrameBehavior::FrameAnnotation evaluateLatestBehavior(
+        const FrameAggregateKey &key,
+        bool autoIgnoreCounters = true,
+        const CanQuery::RuleSet &ruleSet = CanQuery::RuleSet{},
+        FrameBehavior::RuleMode ruleMode = FrameBehavior::RuleMode::Include) const noexcept;
+
     bool stateExplorerSnapshot(
         const FrameAggregateKey &key,
         QVector<CANFrame> *frames) const;
@@ -82,6 +100,7 @@ private:
     FrameAggregateStore aggregateStore;
     FrameHistory frameHistory;
     AnalysisMarkerStore markerStore;
+    QHash<FrameAggregateKey, FrameBehavior::KeyBehaviorTracker> behaviorTrackers;
 
     QElapsedTimer activityClock;
     QHash<FrameAggregateKey, qint64> lastActivityMilliseconds;

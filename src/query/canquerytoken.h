@@ -10,21 +10,33 @@
 namespace CanQuery {
 
 enum class TokenType {
-    Identifier,    // e.g. "id", "bus", "byte", "changed", "rate"
-    Number,        // e.g. "123", "0x123"
-    Colon,         // :
-    DotDot,        // ..
-    LeftBracket,   // [
-    RightBracket,  // ]
-    EqualsEquals,  // ==
-    NotEquals,     // !=
-    LessThan,      // <
-    LessEquals,    // <=
-    GreaterThan,   // >
-    GreaterEquals, // >=
-    StringLiteral, // e.g. "unlock"
-    EndOfInput,    // End of input stream
-    Unknown        // Syntax/lexical error
+    Identifier,       // e.g. "id", "bus", "byte", "D4", "FF", "0A"
+    Number,           // e.g. "123", "0x123"
+    Colon,            // :
+    DotDot,           // ..
+    LeftBracket,      // [
+    RightBracket,     // ]
+    LeftParen,        // (
+    RightParen,       // )
+    Comma,            // ,
+    Semicolon,        // ;
+    Newline,          // \n, \r\n, \r
+    Bang,             // !
+    Minus,            // -
+    Arrow,            // ->
+    Star,             // *
+    StarStar,         // **
+    Question,         // ?
+    QuestionQuestion, // ??
+    EqualsEquals,     // ==
+    NotEquals,        // !=
+    LessThan,         // <
+    LessEquals,       // <=
+    GreaterThan,      // >
+    GreaterEquals,    // >=
+    StringLiteral,    // e.g. "unlock"
+    EndOfInput,       // End of input stream
+    Unknown           // Syntax/lexical error
 };
 
 struct Token {

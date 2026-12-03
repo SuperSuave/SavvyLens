@@ -2,10 +2,12 @@
 #define CANFRAMEMODEL_H
 
 // SavvyLens headers
+#include "analysis/framebehavioranalyzer.h"
 #include "can/can_structs.h"
 #include "dbc/dbchandler.h"
 #include "connections/canconnection.h"
 #include "common/utility.h"
+#include "query/canqueryrule.h"
 
 // QT headers
 #include <QAbstractTableModel>
@@ -60,6 +62,49 @@ public:
     void setActiveFilterIds(const QSet<uint32_t> &ids);
     void setBusFilterState(unsigned int BusID, bool state);
     void setAllFilters(bool state);
+    enum class QueryFilterMode {
+        Include = 0,
+        Exclude = 1,
+        Highlight = 2
+    };
+
+    enum class BehaviorDetectorMode {
+        Off = 0,
+        Highlight = 1,
+        ShowOnly = 2,
+        ShowOnlyWithContext = 3
+    };
+
+    bool setPayloadFilter(const QString &filterText, QueryFilterMode mode, QString *errorOut = nullptr);
+    void setPayloadFilter(const QString &filterText, bool isExcludeMode);
+    void clearPayloadFilter();
+    bool isPayloadFilterActive() const;
+    bool isPayloadFilterExclude() const;
+    QueryFilterMode getPayloadFilterMode() const;
+    QString getPayloadFilterText() const;
+    QString getPayloadFilterError() const;
+
+    void setCadenceShiftConfig(BehaviorDetectorMode mode, int tolerancePercent);
+    BehaviorDetectorMode getCadenceShiftMode() const;
+    int getCadenceShiftTolerance() const;
+
+    void setRepeatBurstConfig(BehaviorDetectorMode mode, int minRepeats, int maxRepeats);
+    BehaviorDetectorMode getRepeatBurstMode() const;
+    int getRepeatBurstMinRepeats() const;
+    int getRepeatBurstMaxRepeats() const;
+
+    void setAutoIgnoreCounters(bool enabled);
+    bool getAutoIgnoreCounters() const;
+
+    bool setBehaviorFilterConfig(const QString &filterText,
+                                 QueryFilterMode ruleMode,
+                                 BehaviorDetectorMode cadenceMode,
+                                 int cadenceTolerancePercent,
+                                 BehaviorDetectorMode burstMode,
+                                 int burstMinRepeats,
+                                 int burstMaxRepeats,
+                                 bool autoIgnoreCounters,
+                                 QString *errorOut = nullptr);
     void setTimeFormat(QString);
     void setBytesPerLine(int bpl);
     void loadFilterFile(QString filename);
@@ -101,6 +146,17 @@ private:
     uint64_t getCANFrameVal(QVector<CANFrame> *frames, int row, Column col);
     bool any_filters_are_configured(void);
     bool any_busfilters_are_configured(void);
+    FrameBehavior::AnalyzerConfig buildAnalyzerConfig() const;
+    FrameBehavior::AnnotationFlags activeContextTargetFlags() const;
+    bool hasShowOnlyBehaviorDetector() const;
+    bool hasPositiveIncludeRule() const;
+    void recomputeBehaviorAnnotationsLocked();
+    void applyIncrementalContextLocked(int frameIndex,
+                                       const QVector<int> &retroUpdated,
+                                       QVector<int> &allUpdatedIndices);
+    bool passesBehaviorAndRuleFilter(int originalIndex) const;
+    bool passesFrameFilter(const CANFrame &frame) const;
+    const FrameBehavior::FrameAnnotation *annotationForFilteredRow(int filteredRow) const;
 
     QVector<CANFrame> frames;
     QVector<CANFrame> filteredFrames;
@@ -116,12 +172,29 @@ private:
     bool useHexMode;
     bool useColorsByCanId;
     bool needFilterRefresh;
+    bool needBehaviorFilteredRebuild;
     bool ignoreDBCColors;
     int64_t timeOffset;
     int lastUpdateNumFrames;
     uint32_t preallocSize;
     bool sortDirAsc;
     int bytesPerLine;
+
+    bool payloadFilterActive;
+    QueryFilterMode payloadFilterMode;
+    QString payloadFilterText;
+    QString payloadFilterError;
+    CanQuery::RuleSet parsedRuleSet;
+
+    BehaviorDetectorMode cadenceShiftMode;
+    int cadenceShiftTolerancePercent;
+    BehaviorDetectorMode repeatBurstMode;
+    int repeatBurstMinRepeats;
+    int repeatBurstMaxRepeats;
+    bool autoIgnoreCounters;
+
+    FrameBehavior::FrameBehaviorAnalyzer behaviorAnalyzer;
+    QVector<FrameBehavior::FrameAnnotation> behaviorAnnotations;
 };
 
 #endif // CANFRAMEMODEL_H

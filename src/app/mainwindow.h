@@ -155,6 +155,11 @@ public slots:
     void busFilterListItemChanged(QListWidgetItem *item);
     void filterSetAll();
     void filterClearAll();
+    void on_btnFilterSearch_clicked();
+    void applyPayloadFilter();
+    void clearPayloadFilter();
+    void applyBehaviorDetectorSettings();
+    void validatePayloadFilterInput(const QString &text);
     void headerClicked (int logicalIndex);
     void DBCSettingsUpdated();
     void showBookmarksWindow();
@@ -231,6 +236,9 @@ private:
     QMap<int, bool> displayedBusFilters;
 
     void filterToFrameIds(const QSet<uint32_t> &ids);
+    void syncBehaviorFilterUiFromModel();
+    void saveBehaviorFilterSettings() const;
+    QString payloadFilterDefaultToolTip;
     void removeFrameIdsFromFilterList(const QSet<uint32_t> &ids);
 
     QByteArray inputBuffer;
