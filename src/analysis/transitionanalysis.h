@@ -5,7 +5,7 @@
 
 #include "rangestatistics.h"
 
-class CANFrame;
+struct CANFrame;
 
 namespace TransitionAnalysis {
 enum class Classification {

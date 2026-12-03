@@ -18,7 +18,7 @@
 // C++ standard-library headers
 #include <cstddef>
 
-class CANFrame;
+struct CANFrame;
 
 class AnalysisSession
 {

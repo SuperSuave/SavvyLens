@@ -6,7 +6,7 @@
 #include "temporalanalysis.h"
 #include "transitionanalysis.h"
 
-class CANFrame;
+struct CANFrame;
 
 namespace CandidateAnalysis {
 

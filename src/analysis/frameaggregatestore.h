@@ -12,7 +12,7 @@
 #include <cstdint>
 #include <unordered_map>
 
-class CANFrame;
+struct CANFrame;
 
 struct FrameAggregateKey
 {

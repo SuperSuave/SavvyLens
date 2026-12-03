@@ -12,7 +12,7 @@
 #include <QVector>
 #include <QWidget>
 
-class CANFrame;
+struct CANFrame;
 class LiveChangeExplorerModel;
 class QCloseEvent;
 class QQuickWidget;

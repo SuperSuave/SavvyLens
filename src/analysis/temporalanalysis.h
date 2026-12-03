@@ -6,7 +6,7 @@
 // Qt headers
 #include <QVector>
 
-class CANFrame;
+struct CANFrame;
 
 namespace TemporalAnalysis {
 
