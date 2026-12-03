@@ -140,8 +140,12 @@ Rectangle {
         anchors.right: parent.right
         anchors.rightMargin: root.shellMargin
 
-        projectTitle: "Unified CAN reverse-engineering workspace"
-        statusText: "Studio foundation"
+        projectTitle: (typeof studioHost !== "undefined" && studioHost && studioHost.hasLoadedCapture)
+                      ? studioHost.captureFileName
+                      : "Unified CAN reverse-engineering workspace"
+        statusText: (typeof studioHost !== "undefined" && studioHost && studioHost.hasLoadedCapture)
+                    ? "Capture loaded"
+                    : "Studio foundation"
         isCapturing: false
     }
 
@@ -155,7 +159,9 @@ Rectangle {
         anchors.bottom: parent.bottom
         anchors.bottomMargin: root.shellMargin
 
-        captureStatusText: "No capture loaded"
+        captureStatusText: (typeof studioHost !== "undefined" && studioHost)
+                           ? studioHost.captureStatusText
+                           : "No capture loaded"
         selectionStatusText: "No Studio selection"
         systemStatusText: "Passive analysis"
     }

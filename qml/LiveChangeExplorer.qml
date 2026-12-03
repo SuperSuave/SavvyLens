@@ -366,6 +366,11 @@ Rectangle {
         }
 
         Rectangle {
+            readonly property bool isLoadedCapture:
+                typeof studioHost !== "undefined"
+                && studioHost
+                && studioHost.hasLoadedCapture
+
             anchors.right: parent.right
             anchors.rightMargin: 18
             anchors.verticalCenter: parent.verticalCenter
@@ -374,8 +379,8 @@ Rectangle {
             height: 26
             radius: 13
 
-            color: Theme.successSubtle
-            border.color: Theme.successStrongBorder
+            color: isLoadedCapture ? Theme.readOnlySubtle : Theme.successSubtle
+            border.color: isLoadedCapture ? Theme.readOnlyBorder : Theme.successStrongBorder
             border.width: 1
 
             Row {
@@ -386,12 +391,12 @@ Rectangle {
                     width: 7
                     height: 7
                     radius: 4
-                    color: Theme.success
+                    color: parent.parent.isLoadedCapture ? Theme.readOnly : Theme.success
                 }
 
                 Text {
-                    text: "LIVE"
-                    color: Theme.success
+                    text: parent.parent.isLoadedCapture ? "CAPTURE" : "LIVE"
+                    color: parent.parent.isLoadedCapture ? Theme.readOnly : Theme.success
 
                     font.bold: true
                     font.pixelSize: 10

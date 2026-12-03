@@ -323,6 +323,13 @@ connect(
             this,
             [this](CANConnection *, QVector<CANFrame> &frames)
             {
+                if (!frames.isEmpty() &&
+                    studioHost_ != nullptr &&
+                    studioHost_->hasLoadedCapture())
+                {
+                    studioHost_->clearCaptureStatus();
+                }
+
                 for (const CANFrame &frame : frames)
                 {
                     analysisSession.ingest(frame);
@@ -1928,6 +1935,7 @@ void MainWindow::clearFrames()
     bDirty = false;
     loadedFileName = "";
 
+    syncStudioCaptureStatus();
     updateFileStatus();
 
     emit framesUpdated(-1);
@@ -1969,6 +1977,7 @@ void MainWindow::handleLoadFile()
         model->insertFrames(tempFrames);
         loadedFileName = filename;
         model->recalcOverwrite();
+        syncLoadedCaptureToStudio(tempFrames);
         ui->lbNumFrames->setText(QString::number(model->rowCount()));
         if (ui->cbAutoScroll->isChecked()) ui->canFramesView->scrollToBottom();
 
@@ -2023,6 +2032,7 @@ void MainWindow::handleDroppedFile(const QString &filename)
         model->insertFrames(loadedFrames);
         loadedFileName = filename;
         model->recalcOverwrite();
+        syncLoadedCaptureToStudio(loadedFrames);
         ui->lbNumFrames->setText(QString::number(model->rowCount()));
         if (ui->cbAutoScroll->isChecked()) ui->canFramesView->scrollToBottom();
 
@@ -2470,6 +2480,114 @@ void MainWindow::showLiveChangeExplorer()
     }
 }
 
+void MainWindow::syncLoadedCaptureToStudio(const QVector<CANFrame> &frames)
+{
+    analysisSession.loadCapture(frames);
+
+    if (liveChangeExplorerModel != nullptr)
+    {
+        liveChangeExplorerModel->refresh();
+    }
+
+    syncStudioCaptureStatus();
+}
+
+void MainWindow::syncStudioCaptureStatus()
+{
+    if (studioHost_ == nullptr)
+    {
+        return;
+    }
+
+    if (analysisSession.isCaptureSource() && !loadedFileName.isEmpty())
+    {
+        studioHost_->setCaptureStatus(
+            loadedFileName,
+            model != nullptr ? model->rowCount() : static_cast<int>(analysisSession.loadedCaptureFrameCount()),
+            static_cast<int>(analysisSession.aggregateCount()));
+    }
+    else
+    {
+        studioHost_->clearCaptureStatus();
+    }
+}
+
+bool MainWindow::buildStateExplorerSnapshot(
+    const FrameAggregateKey &key,
+    QVector<CANFrame> *snapshot,
+    bool *fromLoadedCapture,
+    bool *snapshotBounded) const
+{
+    if (snapshot == nullptr)
+    {
+        return false;
+    }
+
+    snapshot->clear();
+
+    if (fromLoadedCapture != nullptr)
+    {
+        *fromLoadedCapture = false;
+    }
+
+    if (snapshotBounded != nullptr)
+    {
+        *snapshotBounded = false;
+    }
+
+    if (analysisSession.isCaptureSource() && model != nullptr)
+    {
+        if (analysisSession.findAggregate(key) == nullptr)
+        {
+            return false;
+        }
+
+        const QVector<CANFrame> *allFrames = model->getListReference();
+        if (allFrames == nullptr)
+        {
+            return false;
+        }
+
+        constexpr int maxCaptureSnapshotFrames = 16384;
+        QVector<CANFrame> matched;
+
+        for (const CANFrame &frame : *allFrames)
+        {
+            if (AnalysisSession::makeKey(frame) == key)
+            {
+                matched.append(frame);
+            }
+        }
+
+        if (matched.size() > maxCaptureSnapshotFrames)
+        {
+            const int startIndex = matched.size() - maxCaptureSnapshotFrames;
+            snapshot->reserve(maxCaptureSnapshotFrames);
+            for (int index = startIndex; index < matched.size(); ++index)
+            {
+                snapshot->append(matched.at(index));
+            }
+            if (snapshotBounded != nullptr)
+            {
+                *snapshotBounded = true;
+            }
+        }
+        else
+        {
+            *snapshot = std::move(matched);
+        }
+
+        if (fromLoadedCapture != nullptr)
+        {
+            *fromLoadedCapture = true;
+        }
+
+        return true;
+    }
+
+    return analysisSession.stateExplorerSnapshot(key, snapshot);
+}
+
 void MainWindow::exploreLiveChangeRowInStateExplorer(int row)
 {
     if (liveChangeExplorerModel == nullptr)
@@ -2490,10 +2608,14 @@ void MainWindow::exploreLiveChangeRowInStateExplorer(int row)
         liveChangeExplorerModel->selectionContextForRow(row);
 
     QVector<CANFrame> snapshot;
+    bool fromLoadedCapture = false;
+    bool snapshotBounded = false;
 
-    if (!analysisSession.stateExplorerSnapshot(
+    if (!buildStateExplorerSnapshot(
             key,
-            &snapshot))
+            &snapshot,
+            &fromLoadedCapture,
+            &snapshotBounded))
     {
         return;
     }
@@ -2508,16 +2630,22 @@ void MainWindow::exploreLiveChangeRowInStateExplorer(int row)
     studioHost_->loadStateExplorerSnapshot(
         key,
         snapshot,
-        context);
+        context,
+        fromLoadedCapture,
+        snapshotBounded);
 }
 
 void MainWindow::refreshStateExplorerSnapshot(const FrameAggregateKey &key)
 {
     QVector<CANFrame> snapshot;
+    bool fromLoadedCapture = false;
+    bool snapshotBounded = false;
 
-    if (!analysisSession.stateExplorerSnapshot(
+    if (!buildStateExplorerSnapshot(
             key,
-            &snapshot))
+            &snapshot,
+            &fromLoadedCapture,
+            &snapshotBounded))
     {
         return;
     }
@@ -2529,7 +2657,10 @@ void MainWindow::refreshStateExplorerSnapshot(const FrameAggregateKey &key)
 
     studioHost_->loadStateExplorerSnapshot(
         key,
-        snapshot);
+        snapshot,
+        SelectionContext(),
+        fromLoadedCapture,
+        snapshotBounded);
 }
 
 void MainWindow::showStudio()
@@ -2590,6 +2721,13 @@ void MainWindow::showStudio()
                 menuBar()->show();
             });
     }
+
+    if (liveChangeExplorerModel != nullptr)
+    {
+        liveChangeExplorerModel->refresh();
+    }
+
+    syncStudioCaptureStatus();
 
     menuBar()->hide();
 

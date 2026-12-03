@@ -390,6 +390,13 @@ private:
     void saveDecodedTextFileAsColumns(QString);
     void addFrameToDisplay(CANFrame &, bool);
     void updateFileStatus();
+    void syncLoadedCaptureToStudio(const QVector<CANFrame> &frames);
+    void syncStudioCaptureStatus();
+    bool buildStateExplorerSnapshot(
+        const FrameAggregateKey &key,
+        QVector<CANFrame> *snapshot,
+        bool *fromLoadedCapture,
+        bool *snapshotBounded) const;
     void closeEvent(QCloseEvent *event);
     void onDbcNeedsRefresh(int idx);
 

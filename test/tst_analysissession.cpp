@@ -699,3 +699,86 @@ void TestAnalysisSession::stateExplorerSnapshotRequeryHandlesEmptyAgedOutSnapsho
     QCOMPARE(snapshot.size(), 1);
     QCOMPARE(snapshot.at(0).payload(), QByteArray::fromHex("02"));
 }
+
+void TestAnalysisSession::loadCapturePopulatesAggregatesHistoryAndBoundedSnapshots()
+{
+    AnalysisSession session(2, 2);
+
+    CANFrame frame1 = makeFrame(
+        0x200, 0, true, false, QCanBusFrame::DataFrame,
+        QByteArray::fromHex("0102"));
+    frame1.setTimeStamp(QCanBusFrame::TimeStamp(1, 0));
+
+    CANFrame frame2 = makeFrame(
+        0x200, 0, true, false, QCanBusFrame::DataFrame,
+        QByteArray::fromHex("0103"));
+    frame2.setTimeStamp(QCanBusFrame::TimeStamp(1, 500000));
+
+    CANFrame frame3 = makeFrame(
+        0x200, 0, true, false, QCanBusFrame::DataFrame,
+        QByteArray::fromHex("0104"));
+    frame3.setTimeStamp(QCanBusFrame::TimeStamp(2, 0));
+
+    QVector<CANFrame> captureFrames{frame1, frame2, frame3};
+    session.loadCapture(captureFrames);
+
+    QVERIFY(session.isCaptureSource());
+    QCOMPARE(session.loadedCaptureFrameCount(), static_cast<std::size_t>(3));
+    QCOMPARE(session.aggregateCount(), static_cast<std::size_t>(1));
+
+    const FrameAggregateKey key = AnalysisSession::makeKey(frame1);
+    const FrameAggregate *aggregate = session.findAggregate(key);
+    QVERIFY(aggregate != nullptr);
+    QCOMPARE(aggregate->occurrenceCount, static_cast<std::uint64_t>(3));
+    QCOMPARE(aggregate->firstObservedActivityMilliseconds, static_cast<qint64>(1000));
+    QCOMPARE(aggregate->lastObservedActivityMilliseconds, static_cast<qint64>(2000));
+
+    // Loaded captures do not stamp wall-clock live activity ages.
+    QVERIFY(!session.hasActivityTimestamp(key));
+    QCOMPARE(session.activityAgeMilliseconds(key), static_cast<qint64>(-1));
+
+    FrameComparison comparison;
+    QVERIFY(session.compareLatest(key, &comparison));
+    QCOMPARE(comparison.previous.payload, QByteArray::fromHex("0103"));
+    QCOMPARE(comparison.current.payload, QByteArray::fromHex("0104"));
+
+    // State Explorer retention stays bounded to the configured tail capacity.
+    QVector<CANFrame> snapshot;
+    QVERIFY(session.stateExplorerSnapshot(key, &snapshot));
+    QCOMPARE(snapshot.size(), 2);
+    QCOMPARE(snapshot.at(0).payload(), QByteArray::fromHex("0103"));
+    QCOMPARE(snapshot.at(1).payload(), QByteArray::fromHex("0104"));
+}
+
+void TestAnalysisSession::loadCaptureClearsPreviousSessionAndLiveIngestSwitchesBackToLive()
+{
+    AnalysisSession session;
+
+    const CANFrame initialLive = makeFrame(
+        0x111, 0, true, false, QCanBusFrame::DataFrame,
+        QByteArray::fromHex("AA"));
+    session.ingest(initialLive);
+    QVERIFY(!session.isCaptureSource());
+
+    CANFrame captureFrame = makeFrame(
+        0x222, 0, true, false, QCanBusFrame::DataFrame,
+        QByteArray::fromHex("BB"));
+    captureFrame.setTimeStamp(QCanBusFrame::TimeStamp(5, 250000));
+
+    session.loadCapture(QVector<CANFrame>{captureFrame});
+    QVERIFY(session.isCaptureSource());
+    QCOMPARE(session.aggregateCount(), static_cast<std::size_t>(1));
+    QVERIFY(session.findAggregate(AnalysisSession::makeKey(initialLive)) == nullptr);
+    QVERIFY(session.findAggregate(AnalysisSession::makeKey(captureFrame)) != nullptr);
+
+    const CANFrame laterLive = makeFrame(
+        0x333, 0, true, false, QCanBusFrame::DataFrame,
+        QByteArray::fromHex("CC"));
+    session.ingest(laterLive);
+    QVERIFY(!session.isCaptureSource());
+    QVERIFY(session.hasActivityTimestamp(AnalysisSession::makeKey(laterLive)));
+
+    session.clear();
+    QVERIFY(!session.isCaptureSource());
+    QCOMPARE(session.loadedCaptureFrameCount(), static_cast<std::size_t>(0));
+}

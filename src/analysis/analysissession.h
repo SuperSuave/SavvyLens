@@ -28,7 +28,11 @@ public:
         std::size_t maximumStateExplorerFrames = 4096);
 
     void ingest(const CANFrame &frame);
+    void loadCapture(const QVector<CANFrame> &frames);
     void clear() noexcept;
+
+    bool isCaptureSource() const noexcept;
+    std::size_t loadedCaptureFrameCount() const noexcept;
 
     std::size_t aggregateCount() const noexcept;
     bool empty() const noexcept;
@@ -104,6 +108,8 @@ private:
 
     QElapsedTimer activityClock;
     QHash<FrameAggregateKey, qint64> lastActivityMilliseconds;
+    bool captureSource_ = false;
+    std::size_t loadedCaptureFrameCount_ = 0;
 };
 
 #endif // ANALYSISSESSION_H

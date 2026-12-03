@@ -14,18 +14,32 @@ Item {
         }
     }
 
+    readonly property bool hasLoadedCapture:
+        typeof studioHost !== "undefined" && studioHost && studioHost.hasLoadedCapture
+
     readonly property var metrics: [
-        metricCard("Capture", "Ready",
-                   "Open a capture or connect to a bus",
+        metricCard("Capture",
+                   root.hasLoadedCapture ? studioHost.captureFileName : "Ready",
+                   root.hasLoadedCapture
+                       ? (Number(studioHost.captureFrameCount).toLocaleString(Qt.locale(), "f", 0) + " frames loaded")
+                       : "Open a capture or connect to a bus",
                    Theme.accent),
-        metricCard("Traffic", "—",
-                   "Live aggregate integration is next",
+        metricCard("Traffic",
+                   root.hasLoadedCapture
+                       ? (Number(studioHost.captureAggregateCount).toLocaleString(Qt.locale(), "f", 0) + " IDs")
+                       : "—",
+                   root.hasLoadedCapture
+                       ? "Aggregated in Traffic workspace"
+                       : "Open Traffic to inspect live or loaded IDs",
                    Theme.success),
         metricCard("Selection", "None",
                    "Shared Studio selection is intentionally deferred",
                    Theme.warning),
-        metricCard("Explore", "Planned",
-                   "State Explorer will be the first evidence workspace",
+        metricCard("Explore",
+                   root.hasLoadedCapture ? "Ready" : "Demo",
+                   root.hasLoadedCapture
+                       ? "Select a Traffic row to explore capture snapshots"
+                       : "State Explorer defaults to deterministic demo evidence",
                    Theme.readOnly)
     ]
 

@@ -2,6 +2,9 @@
 #include "analysissession.h"
 #include "can/can_structs.h"
 
+// C++ standard-library headers
+#include <algorithm>
+
 AnalysisSession::AnalysisSession(
     std::size_t maximumSnapshotsPerKey,
     std::size_t maximumStateExplorerFrames)
@@ -13,6 +16,8 @@ AnalysisSession::AnalysisSession(
 
 void AnalysisSession::ingest(const CANFrame &frame)
 {
+    captureSource_ = false;
+
     if (!activityClock.isValid())
     {
         activityClock.start();
@@ -40,6 +45,47 @@ void AnalysisSession::ingest(const CANFrame &frame)
     lastActivityMilliseconds.insert(key, observedActivityMilliseconds);
 }
 
+void AnalysisSession::loadCapture(const QVector<CANFrame> &frames)
+{
+    clear();
+
+    if (frames.isEmpty())
+    {
+        return;
+    }
+
+    captureSource_ = true;
+    loadedCaptureFrameCount_ = static_cast<std::size_t>(frames.size());
+
+    for (const CANFrame &frame : frames)
+    {
+        const FrameAggregateKey key = makeKey(frame);
+        const qint64 frameTimeMilliseconds =
+            frame.timeStamp().seconds() * 1000 +
+            frame.timeStamp().microSeconds() / 1000;
+
+        aggregateStore.ingest(frame, frameTimeMilliseconds);
+        frameHistory.ingest(frame);
+        behaviorTrackers[key].ingest(frame);
+    }
+
+    if (maximumStateExplorerFrames_ > 0)
+    {
+        const int totalCount = frames.size();
+        const int keepCount = static_cast<int>(
+            std::min<std::size_t>(
+                static_cast<std::size_t>(totalCount),
+                maximumStateExplorerFrames_));
+        const int startIndex = totalCount - keepCount;
+
+        stateExplorerFrames_.reserve(keepCount);
+        for (int index = startIndex; index < totalCount; ++index)
+        {
+            stateExplorerFrames_.append(frames.at(index));
+        }
+    }
+}
+
 void AnalysisSession::clear() noexcept
 {
     aggregateStore.clear();
@@ -48,8 +94,20 @@ void AnalysisSession::clear() noexcept
     behaviorTrackers.clear();
     stateExplorerFrames_.clear();
     lastActivityMilliseconds.clear();
+    captureSource_ = false;
+    loadedCaptureFrameCount_ = 0;
 
     activityClock.restart();
+}
+
+bool AnalysisSession::isCaptureSource() const noexcept
+{
+    return captureSource_;
+}
+
+std::size_t AnalysisSession::loadedCaptureFrameCount() const noexcept
+{
+    return loadedCaptureFrameCount_;
 }
 
 std::size_t AnalysisSession::aggregateCount() const noexcept

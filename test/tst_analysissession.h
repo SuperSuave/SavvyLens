@@ -30,6 +30,8 @@ private slots:
     void clearRemovesStateExplorerSnapshotFrames();
     void stateExplorerSnapshotRequeriesAfterNewerFrames();
     void stateExplorerSnapshotRequeryHandlesEmptyAgedOutSnapshots();
+    void loadCapturePopulatesAggregatesHistoryAndBoundedSnapshots();
+    void loadCaptureClearsPreviousSessionAndLiveIngestSwitchesBackToLive();
 };
 
 #endif // TST_ANALYSISSESSION_H

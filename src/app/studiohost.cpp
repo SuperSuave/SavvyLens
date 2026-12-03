@@ -8,6 +8,8 @@
 #include <QByteArray>
 #include <QCanBusFrame>
 #include <QCloseEvent>
+#include <QFileInfo>
+#include <QLocale>
 #include <QQmlContext>
 #include <QQmlEngine>
 #include <QQuickItem>
@@ -267,20 +269,119 @@ void StudioHost::openGraphingForTransition(int transitionIndex)
     }
 }
 
+bool StudioHost::hasLoadedCapture() const
+{
+    return hasLoadedCapture_;
+}
+
+QString StudioHost::captureFileName() const
+{
+    return captureFileName_;
+}
+
+int StudioHost::captureFrameCount() const
+{
+    return captureFrameCount_;
+}
+
+int StudioHost::captureAggregateCount() const
+{
+    return captureAggregateCount_;
+}
+
+QString StudioHost::captureStatusText() const
+{
+    if (!hasLoadedCapture_)
+    {
+        return tr("No capture loaded");
+    }
+
+    const QLocale locale;
+    return tr("Loaded: %1 · %2 frames · %3 IDs")
+        .arg(captureFileName_)
+        .arg(locale.toString(captureFrameCount_))
+        .arg(locale.toString(captureAggregateCount_));
+}
+
+void StudioHost::setCaptureStatus(
+    const QString &filePath,
+    int frameCount,
+    int aggregateCount)
+{
+    const QString fileName = QFileInfo(filePath).fileName();
+    const QString resolvedName =
+        fileName.isEmpty() ? filePath : fileName;
+
+    if (hasLoadedCapture_ &&
+        captureFileName_ == resolvedName &&
+        captureFrameCount_ == frameCount &&
+        captureAggregateCount_ == aggregateCount)
+    {
+        return;
+    }
+
+    hasLoadedCapture_ = true;
+    captureFileName_ = resolvedName;
+    captureFrameCount_ = frameCount;
+    captureAggregateCount_ = aggregateCount;
+    emit captureStatusChanged();
+}
+
+void StudioHost::clearCaptureStatus()
+{
+    if (!hasLoadedCapture_ &&
+        captureFileName_.isEmpty() &&
+        captureFrameCount_ == 0 &&
+        captureAggregateCount_ == 0)
+    {
+        return;
+    }
+
+    hasLoadedCapture_ = false;
+    captureFileName_.clear();
+    captureFrameCount_ = 0;
+    captureAggregateCount_ = 0;
+    emit captureStatusChanged();
+}
+
 void StudioHost::loadStateExplorerSnapshot(
     const FrameAggregateKey &key,
     const QVector<CANFrame> &frames,
-    const SelectionContext &context)
+    const SelectionContext &context,
+    bool fromLoadedCapture,
+    bool snapshotBounded)
 {
     currentSnapshotKey_ = key;
     hasSnapshotKey_ = true;
     stateExplorerFrames_ = frames;
 
-    const QString sourceLabel = stateExplorerSnapshotSourceLabel(key);
-    const QString sourceScopeText = tr(
-        "Bounded retained evidence snapshot. It is not live traffic and may "
-        "exclude older matching frames that aged out of the session-wide "
-        "rolling buffer.");
+    const QString sourceLabel =
+        stateExplorerSnapshotSourceLabel(key, fromLoadedCapture);
+    QString sourceScopeText;
+
+    if (fromLoadedCapture)
+    {
+        if (snapshotBounded)
+        {
+            sourceScopeText = tr(
+                "Bounded snapshot (latest %1 matching frames) extracted from "
+                "the currently loaded log file. It is not live traffic.")
+                .arg(QLocale().toString(frames.size()));
+        }
+        else
+        {
+            sourceScopeText = tr(
+                "One-shot snapshot extracted from the currently loaded log "
+                "file. It is not live traffic.");
+        }
+    }
+    else
+    {
+        sourceScopeText = tr(
+            "Bounded retained evidence snapshot. It is not live traffic and may "
+            "exclude older matching frames that aged out of the session-wide "
+            "rolling buffer.");
+    }
 
     stateExplorerPresentation_->setLiveChangeExplorerSnapshotSource(
         sourceLabel,
@@ -372,7 +473,8 @@ void StudioHost::openWorkspace(const QString &workspaceId)
 }
 
 QString StudioHost::stateExplorerSnapshotSourceLabel(
-    const FrameAggregateKey &key) const
+    const FrameAggregateKey &key,
+    bool fromLoadedCapture) const
 {
     const QString canId = QStringLiteral("0x%1")
                               .arg(key.frameId, 3, 16, QLatin1Char('0'))
@@ -410,6 +512,22 @@ QString StudioHost::stateExplorerSnapshotSourceLabel(
     case QCanBusFrame::UnknownFrame:
     default:
         break;
+    }
+
+    if (fromLoadedCapture)
+    {
+        const QString captureLabel = captureFileName_.isEmpty()
+                                         ? tr("Loaded capture")
+                                         : tr("Loaded capture (%1)").arg(captureFileName_);
+
+        return QStringLiteral(
+                   "Source: %1 · Bus %2 · %3 · %4 · %5 · %6")
+            .arg(captureLabel)
+            .arg(key.bus)
+            .arg(direction)
+            .arg(format)
+            .arg(frameType)
+            .arg(canId);
     }
 
     return QStringLiteral(
