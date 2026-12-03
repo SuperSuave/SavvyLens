@@ -5,6 +5,7 @@
 #include "analysis/selectioncontext.h"
 
 // Qt headers
+#include <QHash>
 #include <QKeySequence>
 #include <QObject>
 #include <QString>
@@ -13,6 +14,7 @@
 #include <QVector>
 
 // C++ standard-library headers
+#include <cstddef>
 #include <functional>
 
 namespace App {

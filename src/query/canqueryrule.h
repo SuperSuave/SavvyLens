@@ -65,7 +65,7 @@ struct ParseResult {
     RuleSet ruleSet;
     ParseError error;
 
-    explicit constexpr operator bool() const noexcept { return ok; }
+    explicit operator bool() const noexcept { return ok; }
 };
 
 ParseResult parseRules(const QString &input);

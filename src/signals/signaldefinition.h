@@ -35,7 +35,7 @@ struct SignalDefinition
     double maximum = 0.0;
     QString unit;
 
-    constexpr bool isValid() const noexcept
+    bool isValid() const noexcept
     {
         return bitLength > 0 && bitLength <= 64 && startBit >= 0;
     }

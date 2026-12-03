@@ -10,6 +10,10 @@
   #define MyAppVersion "0.0.0"
 #endif
 
+#ifndef MyAppNumericVersion
+  #define MyAppNumericVersion MyAppVersion
+#endif
+
 #define MyAppName "SavvyLens"
 #define MyAppPublisher "SuaveEV"
 #define MyAppURL "https://github.com/SuperSuave/SavvyLens"
@@ -28,8 +32,8 @@ AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 AppPublisher={#MyAppPublisher}
 
-VersionInfoVersion={#MyAppVersion}
-VersionInfoProductVersion={#MyAppVersion}
+VersionInfoVersion={#MyAppNumericVersion}
+VersionInfoProductVersion={#MyAppNumericVersion}
 VersionInfoCompany=SuaveEV
 VersionInfoDescription=SavvyLens Installer
 VersionInfoProductName=SavvyLens

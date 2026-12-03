@@ -2,6 +2,11 @@ name: Build Release
 
 on:
   workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version/tag override (defaults to VERSION in config.h)"
+        required: false
+        type: string
 
 permissions:
   contents: write
@@ -20,12 +25,18 @@ jobs:
       - name: Extract version from config.h
         id: get_version
         shell: bash
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
 
-          VERSION=$(awk '/^#define[[:space:]]+VERSION[[:space:]]+/ {print $3}' config.h)
-          VERSION="${VERSION%\"}"
-          VERSION="${VERSION#\"}"
+          if [ -n "${INPUT_VERSION}" ]; then
+            VERSION="${INPUT_VERSION}"
+          else
+            VERSION=$(awk '/^#define[[:space:]]+VERSION[[:space:]]+/ {print $3}' config.h)
+            VERSION="${VERSION%\"}"
+            VERSION="${VERSION#\"}"
+          fi
 
           if [ -z "$VERSION" ]; then
             echo "Could not find VERSION in config.h" >&2
@@ -93,6 +104,7 @@ jobs:
           chmod +x linuxdeploy-plugin-qt-x86_64.AppImage
 
           export QMAKE="$(command -v qmake)"
+          export QML_SOURCES_PATHS="$PWD/qml"
           export VERSION
 
           ./linuxdeploy-x86_64.AppImage \
@@ -156,7 +168,7 @@ jobs:
   #         cp -R src/scripting/templates/. \
   #           SavvyLens.app/Contents/MacOS/templates/
 
-  #         macdeployqt SavvyLens.app -dmg
+  #         macdeployqt SavvyLens.app -qmldir=qml -dmg
 
   #         mv SavvyLens.dmg \
   #           "SavvyLens-${VERSION}-macOS_x64.dmg"
@@ -211,7 +223,7 @@ jobs:
           cp -R src/scripting/templates/. \
             SavvyLens.app/Contents/MacOS/templates/
 
-          macdeployqt SavvyLens.app -dmg
+          macdeployqt SavvyLens.app -qmldir=qml -dmg
 
           mv SavvyLens.dmg \
             "SavvyLens-${VERSION}-macOS_ARM64.dmg"
@@ -267,6 +279,7 @@ jobs:
           & $windeployqt `
             --release `
             --no-translations `
+            --qmldir qml `
             --dir package `
             "package\SavvyLens.exe"
 
@@ -283,8 +296,11 @@ jobs:
             throw "Inno Setup compiler was not found at: $iscc"
           }
 
+          $numericVersion = ($Env:VERSION -split '-')[0]
+
           & $iscc `
             "/DMyAppVersion=$Env:VERSION" `
+            "/DMyAppNumericVersion=$numericVersion" `
             "src\packaging\windows\SavvyLens.iss"
 
           Move-Item `
@@ -330,7 +346,7 @@ jobs:
           name: ${{ needs.version.outputs.version }}
           target_commitish: ${{ github.sha }}
           draft: true
-          prerelease: false
+          prerelease: ${{ contains(needs.version.outputs.version, '-') }}
           generate_release_notes: true
           files: |
             SavvyLens-${{ needs.version.outputs.version }}-Linux_x64.AppImage

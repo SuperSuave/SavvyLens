@@ -45,7 +45,7 @@ struct Token {
     quint64 numericValue = 0;
     int position = 0;
 
-    constexpr bool isValid() const noexcept
+    bool isValid() const noexcept
     {
         return type != TokenType::Unknown;
     }
